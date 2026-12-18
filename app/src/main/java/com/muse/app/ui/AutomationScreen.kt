@@ -1,16 +1,11 @@
 package com.muse.app.ui
 
 import android.Manifest
-import android.app.ActivityManager
-import android.app.AlarmManager
-import android.app.NotificationManager
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
-import android.os.PowerManager
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -36,11 +31,10 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.muse.app.AutomationGuard
-import com.muse.app.BootReceiver
-import com.muse.app.MuseAccessibilityService
+import com.muse.app.AutomationHealth
+import com.muse.app.BootEvidence
 import com.muse.app.Probe
 import com.muse.app.RunEvent
-import com.muse.app.displayState
 import com.muse.design.LocalMuseStyle
 import com.muse.design.LocalPalette
 import com.muse.memory.ScheduleEntity
@@ -141,7 +135,7 @@ internal fun AutomationScreen(guard: AutomationGuard, jobs: List<ScheduleEntity>
                         else -> "开启后持续监测漏跑任务，可能增加耗电。"
                     }, color = palette.subtext0, fontSize = 13.sp, lineHeight = 18.sp)
                 }
-                item { EnvironmentChecks() }
+                item { EnvironmentChecks(state.boot) }
                 item {
                     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { history = true },
                         verticalAlignment = Alignment.CenterVertically) {
@@ -200,23 +194,17 @@ private fun ProbeCard(probe: Probe, guard: AutomationGuard) {
 
 private data class Check(val name: String, val value: String, val intent: Intent? = null, val attention: Boolean = false)
 
-private fun checks(context: Context): List<Check> {
+private fun checks(context: Context, boot: BootEvidence): List<Check> = with(AutomationHealth.read(context)) {
     val pkg = context.packageName
     val uri = Uri.parse("package:$pkg")
-    val manager = context.getSystemService(NotificationManager::class.java)
-    val exact = Build.VERSION.SDK_INT < 31 || context.getSystemService(AlarmManager::class.java).canScheduleExactAlarms()
-    val restricted = Build.VERSION.SDK_INT >= 28 &&
-        context.getSystemService(ActivityManager::class.java).isBackgroundRestricted
-    val exempt = context.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(pkg)
-    val overlay = Settings.canDrawOverlays(context)
-    val connected = MuseAccessibilityService.instance != null
-    val alerts = manager.areNotificationsEnabled() &&
-        manager.getNotificationChannel("muse_schedule_results")?.importance != NotificationManager.IMPORTANCE_NONE
-    val receiver = ComponentName(context, BootReceiver::class.java)
-    @Suppress("DEPRECATION")
-    val boot = runCatching { context.packageManager.getReceiverInfo(receiver, 0).enabled }.getOrDefault(false)
+    val recovery = when {
+        !registered -> "未注册"
+        boot == BootEvidence.RESIDENT_STARTED -> "本次开机已恢复常驻"
+        boot == BootEvidence.RECEIVED -> "本次已收到开机广播"
+        else -> "已注册，尚未验证"
+    }
     val info = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, uri)
-    return listOf(
+    listOf(
         Check("精确闹钟", if (exact) "已允许" else "去开启",
             if (Build.VERSION.SDK_INT >= 31) Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, uri) else null, !exact),
         Check("无障碍服务", if (connected) "已连接" else "未连接", Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS), !connected),
@@ -225,23 +213,23 @@ private fun checks(context: Context): List<Check> {
             Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, pkg), !alerts),
         Check("电池优化", if (exempt) "已豁免" else "未豁免", Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS), !exempt),
         Check("后台运行", if (restricted) "系统已限制" else "检查厂商设置", info, restricted),
-        Check("开机恢复", if (boot) "已注册" else "未注册", attention = !boot),
-        Check("熄屏唤醒", if (context.displayState().secure) "需本人解锁" else "可通过自检验证"),
+        Check("开机恢复", recovery, attention = !registered),
+        Check("熄屏唤醒", if (secure) "需本人解锁" else "可通过自检验证"),
     )
 }
 
 @Composable
-private fun EnvironmentChecks() {
+private fun EnvironmentChecks(boot: BootEvidence) {
     val context = LocalContext.current
     val palette = LocalPalette.current
-    var rows by remember { mutableStateOf(checks(context)) }
+    var rows by remember(boot) { mutableStateOf(checks(context, boot)) }
     LifecycleResumeEffect(context) {
-        rows = checks(context)
+        rows = checks(context, boot)
         onPauseOrDispose {}
     }
     var asked by rememberSaveable { mutableStateOf(false) }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-        rows = checks(context)
+        rows = checks(context, boot)
     }
     Column {
         SectionLabel("运行环境")

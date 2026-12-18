@@ -130,6 +130,7 @@ fun ChatScreen(
     onToggleExtraTool: (String) -> Unit = {},
     onImportMemory: () -> Unit = {},
     onOpenSchedules: () -> Unit = {},
+    onOpenAutomation: () -> Unit = {},
     onSaveSchedule: SaveSchedule,
     onToggleSchedule: (String, Boolean) -> Unit,
     onDeleteSchedule: (String) -> Unit,
@@ -355,8 +356,8 @@ fun ChatScreen(
                                 key(id) {
                                     val job = schedules[id]
                                     if (job != null) {
-                                        ScheduleConfirmationCard(job, state.exactAlarm, { editing = id },
-                                            onToggleSchedule, onDeleteSchedule)
+                                        ScheduleConfirmationCard(job, state.scheduleWarnings[id].orEmpty(),
+                                            onOpenAutomation, { editing = id }, onToggleSchedule, onDeleteSchedule)
                                     } else if (state.schedulesLoaded && !message.streaming) {
                                         Text("定时任务已删除", color = palette.subtext0, fontSize = 13.sp)
                                     }

@@ -2,6 +2,7 @@ package com.muse.app
 
 import android.content.Context
 import android.content.Intent
+import android.provider.Settings
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -31,7 +32,10 @@ internal data class Probe(
     val pending get() = stage.isNotEmpty()
 }
 
+internal enum class BootEvidence { UNKNOWN, RECEIVED, RESIDENT_STARTED }
+
 internal data class GuardState(
+    val boot: BootEvidence = BootEvidence.UNKNOWN,
     val probe: Probe = Probe(),
     val residentEnabled: Boolean = false,
     val residentRunning: Boolean = false,
@@ -43,7 +47,18 @@ internal data class GuardState(
 // Resolve task titles from the live database. Never persist prompts, network errors or credentials here.
 internal class AutomationGuard(private val app: Context, private val alarms: ScheduleAlarms) {
     private val prefs = app.getSharedPreferences("automation", Context.MODE_PRIVATE)
+    // Missing boot counters must never carry a stale success across a restart.
+    private val bootCount = runCatching {
+        Settings.Global.getInt(app.contentResolver, Settings.Global.BOOT_COUNT)
+    }.getOrNull()
+    private var openedThisBoot = bootCount != null && prefs.getInt("lastOpened", -1) == bootCount
     private val current = MutableStateFlow(GuardState(
+        boot = when {
+            bootCount == null -> BootEvidence.UNKNOWN
+            prefs.getInt("residentBoot", -1) == bootCount -> BootEvidence.RESIDENT_STARTED
+            prefs.getInt("receivedBoot", -1) == bootCount -> BootEvidence.RECEIVED
+            else -> BootEvidence.UNKNOWN
+        },
         probe = runCatching { Json.decodeFromString<Probe>(prefs.getString("probe", null).orEmpty()) }.getOrDefault(Probe()),
         residentEnabled = prefs.getBoolean("resident", false),
         catchUpMinutes = prefs.getInt("catchUp", 90),
@@ -80,19 +95,41 @@ internal class AutomationGuard(private val app: Context, private val alarms: Sch
         }
     }
 
-    @Synchronized fun restoreResident() {
+    @Synchronized fun markOpened() {
+        if (openedThisBoot) return
+        openedThisBoot = true
+        bootCount?.let { prefs.edit().putInt("lastOpened", it).apply() }
+    }
+
+    @Synchronized fun onBoot() {
+        bootCount?.let { prefs.edit().putInt("receivedBoot", it).apply() }
+        if (current.value.boot == BootEvidence.UNKNOWN) {
+            current.value = current.value.copy(boot = BootEvidence.RECEIVED)
+        }
+        record("收到开机广播")
+        restoreResident(fromBoot = !openedThisBoot)
+    }
+
+    @Synchronized fun restoreResident(fromBoot: Boolean = false) {
         if (!current.value.residentEnabled || current.value.residentRunning) return
         try {
-            app.startForegroundService(Intent(app, AutomationService::class.java))
+            app.startForegroundService(Intent(app, AutomationService::class.java)
+                .putExtra(AutomationService.FROM_BOOT, fromBoot))
         } catch (_: RuntimeException) {
             record("系统未允许启动常驻服务")
         }
     }
 
-    @Synchronized fun residentRunning(value: Boolean) {
+    @Synchronized fun residentRunning(value: Boolean, fromBoot: Boolean = false) {
         if (current.value.residentRunning == value) return
-        current.value = current.value.copy(residentRunning = value)
-        record(if (value) "常驻监测已启动" else "常驻监测已停止")
+        if (value && fromBoot && current.value.boot == BootEvidence.RECEIVED) {
+            bootCount?.let { prefs.edit().putInt("residentBoot", it).apply() }
+            current.value = current.value.copy(residentRunning = true, boot = BootEvidence.RESIDENT_STARTED)
+            record("本次开机已恢复常驻")
+        } else {
+            current.value = current.value.copy(residentRunning = value)
+            record(if (value) "常驻监测已启动" else "常驻监测已停止")
+        }
     }
 
     private fun saveProbe(probe: Probe) {

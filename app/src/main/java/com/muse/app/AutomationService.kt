@@ -55,7 +55,7 @@ class AutomationService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        guard.residentRunning(true)
+        guard.residentRunning(true, fromBoot = intent?.getBooleanExtra(FROM_BOOT, false) == true)
         monitor = scope.launch {
             graph.schedules.observe().collectLatest { jobs ->
                 val enabled = jobs.filter { it.enabled && it.nextAt > 0 }
@@ -79,6 +79,7 @@ class AutomationService : Service() {
 
     companion object {
         const val OPEN = "com.muse.app.OPEN_AUTOMATION"
+        internal const val FROM_BOOT = "from_boot"
         internal const val STOP = "com.muse.app.STOP_AUTOMATION"
     }
 }

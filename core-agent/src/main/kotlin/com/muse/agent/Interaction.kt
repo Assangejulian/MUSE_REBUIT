@@ -15,6 +15,9 @@ fun planMessage(text: String, selected: ChatMode = ChatMode.AUTO, extraTools: Se
         ChatMode.AUTO -> IntentPreview.classify(text.trim())
     }
 
+private val automationTopics = Regex("常驻|自启|开机恢复|自动亮屏|后台自检|运行保障|补跑|resident mode|auto.wake", RegexOption.IGNORE_CASE)
+internal fun asksAboutAutomation(text: String) = automationTopics.containsMatchIn(text)
+
 private object IntentPreview {
     private val chat = MessagePlan(ChatMode.CHAT, emptyList())
     private val review = MessagePlan(ChatMode.AUTO, emptyList())
@@ -23,6 +26,19 @@ private object IntentPreview {
         """^(?:(?:麻烦|请)你?)?(?:帮我)?(?:告诉我|看一下|看看|查一下|检查一下|查看|检查|读取|显示|获取)?""" +
             """(?:这台|我的|当前|现在)?(?:设备|平板|手机|本机)?的?(?:剩余电量|电量|时间|网络类型|充电状态|几点)""" +
             """(?:还有多少|还剩多少|是多少|多少|了)?[？?]?$""",
+    )
+    // Direct status questions are read-only. Do not widen an ambiguous request to device actions.
+    private val automationStatus = Regex(
+        """^(?:(?:麻烦|请)你?)?(?:帮我|给我)?(?:检查一下|检查下|检查|查一下|查看|看看|确认一下|检测一下|检测|自查|查询)?""" +
+            """(?:我|这台手机|手机|你|现在|当前|目前|muse|的|\s|，|,)*(?:运行环境|运行状态|自动化运行保障|自动化权限|定时任务权限|后台权限|""" +
+            """无障碍(?:服务|权限)?|悬浮窗权限|精确闹钟(?:权限)?|通知权限|电池优化|开机恢复|开机自启|常驻(?:模式|服务|监测)?|""" +
+            """(?:能不能|能否|可以|能)?(?:后台运行|自动亮屏|后台亮屏|自动唤醒)|(?:重启后|开机后)(?:有没有|是否|有没)?自动恢复常驻)""" +
+            """(?:有没有|是否|到底|现在|目前|已经|还|正常|在|运行|生效|开启|授权|打开|开|着|连接|启动|恢复|成功|可用|了|没|吗|呢|怎么样|如何|\s)*[?？]?$""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val aboutMuse = Regex(
+        """^(?:(?:介绍一下|介绍下|告诉我|请问)\s*)?(?:你|muse|这个软件|本软件|本应用)(?:现在|都|到底|的|\s)*(?:会做什么|能做什么|有哪些功能|有什么功能|能干什么|支持什么|功能介绍|会什么|能做哪些事|怎么用)[?？]?$""",
+        RegexOption.IGNORE_CASE,
     )
     private val schedule = Regex(
         """^(?:(?:请|麻烦)你?)?(?:帮我|给我)?(?:设置定时任务|新建定时任务|创建定时任务|定时|提醒我|""" +
@@ -77,6 +93,8 @@ private object IntentPreview {
         val creating = schedule.matches(value)
         val intent = if (editing || creating) settingPhrase.replace(value, "") else value
         return when {
+            aboutMuse.matches(value) -> chat
+            automationStatus.matches(value) -> MessagePlan(ChatMode.TASK, listOf("muse_status"))
             scheduleList.matches(value) -> MessagePlan(ChatMode.TASK, listOf("schedule_list"))
             status.matches(value) -> MessagePlan(ChatMode.TASK, listOf("device_status"))
             inspection.matches(value) -> task

@@ -248,16 +248,9 @@ class AndroidActions(
         return withFreshTree("已等待 ${ms}ms", 0)
     }
 
-    override fun deviceHealth(): String = buildString {
-        val a11yOn = MuseAccessibilityService.enabled(app)
-        val a11yLive = MuseAccessibilityService.instance != null
-        append("accessibility_enabled=").append(a11yOn).append('\n')
-        append("accessibility_live=").append(a11yLive).append('\n')
-        if (a11yOn && !a11yLive) append("hint=无障碍已开但服务未连上，去设置里开关一次 Muse。\n")
-        if (!a11yOn) append("hint=要点屏幕请先开无障碍。\n")
-        append("overlay=").append(overlay?.canDraw() == true).append('\n')
-        append("exact_alarm=").append(alarms?.canExact() != false).append('\n')
-        append(shizuku.statusLine())
+    override fun deviceHealth(): String {
+        val state = (app as? MuseApplication)?.graph?.automation?.state?.value ?: GuardState()
+        return AutomationHealth.read(app).report(state, shizuku.isReady())
     }
 
     override suspend fun waitFor(text: String, pkg: String, minNodes: Int, ms: Int): String {
@@ -436,8 +429,9 @@ class AndroidActions(
         if (previous == null) store.upsert(job)
         else if (!store.replaceIfCurrent(previous, job)) return "错误：任务已变更，请重试。"
         clock.set(job)
-        val exact = if (!enabled || clock.canExact()) "" else " 精确闹钟未授权，可能会晚点响。"
-        return "已写入定时 ${job.id}「$name」${scheduleRepeatLabel(spec.repeat)} ${formatScheduleInstant(spec.nextAt)} · ${job.executionLabel}。$exact\n${job.settingsJson()}"
+        val warnings = AutomationHealth.read(app).warnings(job)
+        val advice = if (warnings.isEmpty()) "" else warnings.joinToString("；", prefix = " 自动检查：", postfix = "。")
+        return "已写入定时 ${job.id}「$name」${scheduleRepeatLabel(spec.repeat)} ${formatScheduleInstant(spec.nextAt)} · ${job.executionLabel}。$advice\n${job.settingsJson()}"
     }
 
     private fun ScheduleEntity.settingsJson() = buildJsonObject {

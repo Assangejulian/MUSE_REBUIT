@@ -131,11 +131,14 @@ class MuseUiTest {
         val app = compose.activity.application
         val guard = AutomationGuard(app, ScheduleAlarms(app))
         val theme = mutableStateOf(MuseThemeMode.ClaudeLight)
+        guard.onBoot()
         compose.setContent {
             MuseTheme(mode = theme.value) { AutomationScreen(guard, emptyList()) {} }
         }
         compose.onNodeWithText("自动化运行保障").assertIsDisplayed()
         compose.onNodeWithText("开始 1 分钟自检").assertIsDisplayed()
+        compose.onNodeWithText("本次已收到开机广播").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("开始 1 分钟自检").performScrollTo()
         capture("automation-light")
         compose.onNodeWithText("开始 1 分钟自检").performClick()
         compose.onNodeWithText("取消自检").assertIsDisplayed()
@@ -243,9 +246,15 @@ class MuseUiTest {
         compose.onNodeWithText("12:00").assertIsDisplayed()
         compose.onNodeWithText("写入定时  ＋").assertDoesNotExist()
         capture("chat-schedule-light")
+        compose.runOnIdle {
+            state.value = state.value.copy(scheduleWarnings = mapOf(sample.id to
+                listOf("有安全锁，熄屏时需本人解锁", "完成通知已关闭")))
+        }
+        compose.onNodeWithText("有安全锁", substring = true).assertIsDisplayed()
         compose.runOnIdle { theme.value = MuseThemeMode.ClaudeDark }
         compose.onNodeWithContentDescription("展开任务详情").performClick()
         compose.onNodeWithText("最多等 30 分钟", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("完成通知已关闭", substring = true).assertIsDisplayed()
         capture("chat-schedule-dark")
         compose.onNodeWithText("暂停").performClick()
         compose.onNodeWithText("已暂停").assertIsDisplayed()

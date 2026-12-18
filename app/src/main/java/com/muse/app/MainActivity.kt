@@ -116,6 +116,7 @@ class MainActivity : ComponentActivity(), TaskHost {
                                     memoryImport.launch(arrayOf("text/plain", "text/markdown", "text/*"))
                                 },
                                 onOpenSchedules = { nav.navigate("schedules") },
+                                onOpenAutomation = { nav.navigate("automation") },
                                 onSaveSchedule = viewModel::saveSchedule,
                                 onToggleSchedule = viewModel::setScheduleEnabled,
                                 onDeleteSchedule = viewModel::deleteSchedule,
@@ -190,7 +191,7 @@ class MainActivity : ComponentActivity(), TaskHost {
                             }
                         }
                         composable("schedules") {
-                            LaunchedEffect(Unit) { viewModel.refreshExactAlarm() }
+                            LaunchedEffect(Unit) { viewModel.refreshAutomation() }
                             ScheduleScreen(
                                 jobs = state.schedules,
                                 exactAlarm = state.exactAlarm,
@@ -222,7 +223,10 @@ class MainActivity : ComponentActivity(), TaskHost {
 
     override fun onStart() {
         super.onStart()
-        (application as MuseApplication).graph.automation.visible = true
+        (application as MuseApplication).graph.automation.apply {
+            visible = true
+            markOpened()
+        }
     }
 
     override fun onStop() {
@@ -238,7 +242,7 @@ class MainActivity : ComponentActivity(), TaskHost {
         graph.scheduleHost.onUnlock()
         lifecycleScope.launch(Dispatchers.IO) { graph.scheduleHost.recoverOverdue(resident = false) }
         viewModel.refreshShizuku()
-        viewModel.refreshExactAlarm()
+        viewModel.refreshAutomation()
     }
 
     override fun onDestroy() {

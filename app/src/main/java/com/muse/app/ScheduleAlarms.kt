@@ -104,9 +104,11 @@ class BootReceiver : BroadcastReceiver() {
         val pending = goAsync()
         val guard = app.graph.automation
         if (intent.action == Intent.ACTION_BOOT_COMPLETED || intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
-            guard.record(if (intent.action == Intent.ACTION_BOOT_COMPLETED) "收到开机广播" else "收到更新广播")
             guard.interruptProbe()
-            guard.restoreResident()
+            if (intent.action == Intent.ACTION_BOOT_COMPLETED) guard.onBoot() else {
+                guard.record("收到更新广播")
+                guard.restoreResident()
+            }
         }
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {

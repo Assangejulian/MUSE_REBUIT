@@ -103,6 +103,69 @@ class AutomationTest {
         assertTrue(AutomationGuard(app, alarms).state.value.events.isEmpty())
     }
 
+    @Test fun bootEvidenceRequiresActualForegroundPromotionAndExpiresOnReboot() {
+        fun boot(number: Int) {
+            android.provider.Settings.Global.putInt(app.contentResolver, android.provider.Settings.Global.BOOT_COUNT, number)
+        }
+        boot(40)
+        guard.setResident(true)
+        shadowOf(app).nextStartedService
+        val afterBoot = AutomationGuard(app, alarms)
+        assertEquals(BootEvidence.UNKNOWN, afterBoot.state.value.boot)
+        afterBoot.onBoot()
+        val intent = shadowOf(app).nextStartedService
+        assertTrue(intent.getBooleanExtra(AutomationService.FROM_BOOT, false))
+        assertEquals(BootEvidence.RECEIVED, afterBoot.state.value.boot)
+        assertFalse(afterBoot.state.value.residentRunning)
+        afterBoot.residentRunning(true, fromBoot = true)
+        val restartedProcess = AutomationGuard(app, alarms)
+        assertEquals(BootEvidence.RESIDENT_STARTED, restartedProcess.state.value.boot)
+        assertFalse(restartedProcess.state.value.residentRunning)
+        boot(41)
+        val newBoot = AutomationGuard(app, alarms)
+        assertEquals(BootEvidence.UNKNOWN, newBoot.state.value.boot)
+        newBoot.markOpened()
+        val delayed = AutomationGuard(app, alarms)
+        delayed.onBoot()
+        val manual = shadowOf(app).nextStartedService
+        assertFalse(manual.getBooleanExtra(AutomationService.FROM_BOOT, true))
+        delayed.residentRunning(true)
+        assertEquals(BootEvidence.RECEIVED, delayed.state.value.boot)
+        assertTrue(delayed.state.value.residentRunning)
+    }
+
+    @Test fun disabledMonitorRecordsBootWithoutStartingAService() {
+        guard.onBoot()
+        assertEquals(BootEvidence.RECEIVED, guard.state.value.boot)
+        assertFalse(guard.state.value.residentEnabled)
+        assertEquals(null, shadowOf(app).nextStartedService)
+    }
+
+    @Test fun snapshotsDistinguishPermissionProblemsWithoutSendingHistory() {
+        val health = AutomationHealth.read(app).copy(
+            exact = true, connected = false, accessibilityEnabled = false, secure = true, restricted = false,
+            alerts = false, registered = true,
+        )
+        val task = com.muse.memory.ScheduleEntity("s12345678", "private title", "private prompt", "task",
+            "daily", 12, 0, 1, true, 0, "", "", 1, strategy = com.muse.memory.ScheduleStrategy.NOW,
+            wakeScreen = true, notifyOnFinish = false)
+        val issues = health.warnings(task)
+        assertTrue(issues.any { "安全锁" in it })
+        assertTrue(issues.any { "无障碍" in it })
+        assertFalse(issues.any { "通知" in it })
+        assertTrue(health.warnings(task.copy(enabled = false)).isEmpty())
+        val reminder = task.copy(mode = "chat", strategy = com.muse.memory.ScheduleStrategy.REMIND)
+        assertEquals(listOf("通知已关闭，提醒无法送达"), health.warnings(reminder))
+        assertTrue(health.copy(alerts = true).warnings(reminder).isEmpty())
+        guard.record("private log", task.id)
+        val report = health.report(guard.state.value, shizuku = false)
+        assertTrue(report.contains("secure_lock=true"))
+        assertTrue(report.contains("resident_running=false"))
+        assertTrue(report.contains("last_wake_test=unknown"))
+        assertFalse(report.contains("private") || report.contains(task.id))
+        assertTrue(guard.state.value.probe.id.isEmpty())
+    }
+
     @Test fun residentModeIsOptInAndRestoredOnlyWhileEnabled() {
         guard.restoreResident()
         assertEquals(null, shadowOf(app).nextStartedService)

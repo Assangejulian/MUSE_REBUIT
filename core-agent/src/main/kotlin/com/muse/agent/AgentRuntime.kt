@@ -79,7 +79,18 @@ class AgentRuntime(
             config.toolNames != null -> "You are Muse. Use only the available tools when needed. Answer in the user's language. Never request or reveal API keys. Stop if the user's blocklist refuses an action."
             else -> SYSTEM_PROMPT
         }
-        messages += ChatMessage(role = "system", content = prompt)
+        val inspect = !config.reviewAmbiguous && (allowed == setOf("muse_status") ||
+            "schedule_task" in allowed || "schedule_update" in allowed)
+        val health = config.healthText ?: if (inspect) runCatching { actions.deviceHealth() }.getOrNull() else null
+        val guidance = buildString {
+            appendLine(prompt)
+            append(MUSE_CAPABILITIES)
+            if (!health.isNullOrBlank() || asksAboutAutomation(userText)) append("\n$AUTOMATION_GUIDE")
+            if ("see_screen" in allowed && !modelSupportsVision(config.model, config.provider)) {
+                append("\nThis model does not receive images. Use OCR or accessibility text if offered.")
+            }
+        }
+        messages += ChatMessage(role = "system", content = guidance)
         messages += ChatMessage(
             role = "system",
             content = if (memoryText.isBlank()) {
@@ -88,8 +99,8 @@ class AgentRuntime(
                 "[memory.md]\n$memoryText"
             },
         )
-        if (!config.healthText.isNullOrBlank()) {
-            messages += ChatMessage(role = "system", content = "[device_health]\n${config.healthText}")
+        if (!health.isNullOrBlank()) {
+            messages += ChatMessage(role = "system", content = "[device_health]\n$health")
         }
         messages += history.filter { it.role != "system" }
         messages += ChatMessage(role = "user", content = userText)
@@ -238,6 +249,7 @@ class AgentRuntime(
             withContext(Dispatchers.IO) {
                 withTimeout(TOOL_TIMEOUT_MS) {
                 when (call.function.name) {
+                    "muse_status" -> actions.deviceHealth()
                     "device_status" -> device.status()
                     "memory_read" -> {
                         val text = memory.read()

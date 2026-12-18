@@ -76,7 +76,11 @@ class FakePorts : MemoryPort, NotePort, DevicePort, HttpPort, SearchPort, Action
     override suspend fun scheduleList(): String = "(empty)"
     override suspend fun scheduleCancel(id: String): String = "cancel:$id"
     override suspend fun waitFor(text: String, pkg: String, minNodes: Int, ms: Int): String = "wait_for"
-    override fun deviceHealth(): String = "health=ok"
+    var checks = 0
+    override fun deviceHealth(): String {
+        checks++
+        return "health=ok"
+    }
 }
 
 class AgentRuntimeTest {
@@ -156,6 +160,49 @@ class AgentRuntimeTest {
         assertTrue(planMessage("打开相机").needsOverlay)
         assertEquals(listOf("memory_read"), planMessage("打开相机", ChatMode.CHAT, setOf("memory_read")).tools)
         assertTrue(planMessage("禁止打开相机").tools.orEmpty().isEmpty())
+    }
+
+    @Test fun explicitAutomationChecksNeverOfferDeviceControl() {
+        for (text in listOf("检查一下 Muse 的运行环境", "我现在能不能自动亮屏？", "常驻模式还在运行吗？",
+            "帮我检查一下精确闹钟权限", "Muse 开机自启成功了吗", "无障碍服务有没有连接", "重启后有没有自动恢复常驻？")) {
+            val plan = planMessage(text)
+            assertEquals(text, listOf("muse_status"), plan.tools)
+            assertFalse(plan.needsOverlay)
+        }
+        for (text in listOf("你能做什么？", "Muse 有哪些功能", "不要检查运行环境", "常驻模式耗电怎么样？", "翻译：检查后台权限")) {
+            assertEquals(text, ChatMode.CHAT, planMessage(text).mode)
+            assertTrue(planMessage(text).tools.orEmpty().isEmpty())
+        }
+        assertTrue(planMessage("检查自动化权限", ChatMode.CHAT).tools.orEmpty().isEmpty())
+        assertFalse("muse_status" in planMessage("每天中午12点自动亮屏打开相机").tools.orEmpty())
+    }
+
+    @Test fun appKnowledgeAndStatusRespectPerTurnScope() = runTest {
+        val ports = FakePorts()
+        val llm = ScriptedLlm(MutableList(4) { { ChatMessage(role = "assistant", content = "done") } })
+        val runtime = AgentRuntime(llm, ports, ports, ports, ports, ports, ports)
+        for (text in listOf("你能做什么？", "检查自动化权限", "每天中午12点自动亮屏打开相机", "你好")) {
+            runtime.run(emptyList(), text, config.copy(toolNames = planMessage(text).tools)).toList()
+        }
+        assertEquals(2, ports.checks)
+        assertEquals(4, llm.seen.size)
+        llm.seen.forEachIndexed { index, messages ->
+            assertTrue(messages.first().content.orEmpty().contains("自动化运行保障"))
+            assertEquals(index == 1 || index == 2, messages.any { it.role == "system" && "health=ok" in it.content.orEmpty() })
+        }
+        assertTrue(llm.offered.first().isEmpty())
+        assertEquals(listOf("muse_status"), llm.offered[1])
+        assertTrue(llm.offered.last().isEmpty())
+    }
+
+    @Test fun readOnlyCheckCannotEscalateToOpeningAnApp() = runTest {
+        val ports = FakePorts()
+        val llm = ScriptedLlm(mutableListOf({ responseWith("muse_status") }, { responseWith("open_app") }))
+        val events = AgentRuntime(llm, ports, ports, ports, ports, ports, ports).run(emptyList(),
+            "检查后台权限", config.copy(toolNames = listOf("muse_status"))).toList()
+        assertEquals(listOf("muse_status"), events.filterIsInstance<AgentEvent.ToolStarted>().map { it.name })
+        assertEquals("health=ok", events.filterIsInstance<AgentEvent.ToolFinished>().single().result)
+        assertTrue(events.last() is AgentEvent.Failed)
     }
 
     @Test fun autoScheduleCommandsOnlyOfferRelevantTools() {

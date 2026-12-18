@@ -14,6 +14,7 @@ const val TOOL_TIMEOUT_MS = 20_000L
 const val TOOL_OUTPUT_LIMIT = 8 * 1024
 
 val OBSERVE_TOOLS = setOf(
+    "muse_status",
     "ui_snapshot",
     "find_nodes",
     "ui_status",
@@ -56,6 +57,7 @@ data class ToolChoice(
 )
 
 fun museToolChoices(): List<ToolChoice> = listOf(
+    ToolChoice("muse_status", "检查 Muse 运行状态"),
     ToolChoice("web_search", "网页搜索"),
     ToolChoice("http_fetch", "打开网页正文"),
     ToolChoice("open_url", "用浏览器打开"),
@@ -119,6 +121,10 @@ private fun scheduleProperties(update: Boolean) = buildJsonObject {
 }
 
 fun museToolDefinitions(): List<ToolDefinition> = listOf(
+    toolSchema(
+        name = "muse_status",
+        description = "Read current Muse automation permissions, boot evidence, resident monitor and last wake test. No settings change, active wake test, screen capture or network test.",
+    ),
     toolSchema(
         name = "device_status",
         description = "Read the phone's local time, timezone, battery percent, charging state, and network type.",
@@ -321,6 +327,10 @@ fun museToolDefinitions(): List<ToolDefinition> = listOf(
         required = listOf("summary"),
     ),
 )
+
+internal const val MUSE_CAPABILITIES = """Muse is an Android assistant. The app supports chat, search, notes, memory, phone control, a floating ball and scheduled reminders, replies or device actions (once, daily, weekdays). Chat cards edit, pause, resume or delete saved jobs. Only the tools offered this turn can act. Never claim to have checked permissions without a current snapshot. Settings → 设备 → 自动化运行保障 has diagnostics, the manual one-minute wake test, missed-run policy and optional resident monitoring. Updates are in 设置 → 更新."""
+
+internal const val AUTOMATION_GUIDE = """Use the current device_health snapshot over old messages. A registered boot receiver or saved preference does not prove startup. RESIDENT_STARTED means confirmed startup from this boot broadcast. RECEIVED confirms delivery only. UNKNOWN means no evidence. The resident monitor can resume after first unlock if Android allows it. It waits for deadlines, without continuous polling or a wake lock. Do not invent battery percentages or guarantee vendor behavior. A secure lock requires the user. A previous wake test is historical only. Mention only relevant issues. Never activate a test, grant permissions or change resident mode on the user's behalf."""
 
 internal const val SCHEDULE_PROMPT = """Manage timed jobs only on explicit user requests. Ask when timing or the target is unclear.
 Create with schedule_task. For reminders use chat + remind, for generated replies chat + now, for phone actions task + unlock by default.

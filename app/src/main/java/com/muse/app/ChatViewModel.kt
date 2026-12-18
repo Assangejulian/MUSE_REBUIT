@@ -86,6 +86,7 @@ data class ChatUiState(
     val schedules: List<ScheduleEntity> = emptyList(),
     val schedulesLoaded: Boolean = false,
     val exactAlarm: Boolean = true,
+    val scheduleWarnings: Map<String, List<String>> = emptyMap(),
     val scheduleReceipt: ScheduleReceipt? = null,
 )
 
@@ -123,11 +124,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { UiSafety.load(graph.blocklist.read()) }
         viewModelScope.launch {
             graph.schedules.observe().collect { list ->
+                val health = AutomationHealth.read(getApplication())
                 _state.update {
                     it.copy(
                         schedules = list,
                         schedulesLoaded = true,
-                        exactAlarm = graph.alarms.canExact(),
+                        exactAlarm = health.exact,
+                        scheduleWarnings = list.associate { job -> job.id to health.warnings(job) },
                         scheduleReceipt = receiptOf(list),
                     )
                 }
@@ -135,8 +138,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun refreshExactAlarm() {
-        _state.update { it.copy(exactAlarm = graph.alarms.canExact()) }
+    fun refreshAutomation() {
+        val health = AutomationHealth.read(getApplication())
+        _state.update { state ->
+            state.copy(exactAlarm = health.exact,
+                scheduleWarnings = state.schedules.associate { job -> job.id to health.warnings(job) })
+        }
     }
 
     suspend fun saveSchedule(

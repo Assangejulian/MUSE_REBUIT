@@ -12,8 +12,8 @@ android {
         applicationId = "com.muse.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 33
-        versionName = "0.7.6"
+        versionCode = 34
+        versionName = "0.7.7"
         buildConfigField("String", "GITHUB_OWNER", "\"Assangejulian\"")
         buildConfigField("String", "GITHUB_REPO", "\"MUSE_REBUIT\"")
         buildConfigField("String", "GITEE_REPO", "\"moderlick/muse-updates\"")

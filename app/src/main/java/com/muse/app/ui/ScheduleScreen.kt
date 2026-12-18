@@ -161,7 +161,7 @@ internal fun BackButton(onBack: () -> Unit) {
 
 @Composable
 internal fun ScheduleConfirmationCard(
-    job: ScheduleEntity, exactAlarm: Boolean, onEdit: () -> Unit,
+    job: ScheduleEntity, warnings: List<String>, onOpenAutomation: () -> Unit, onEdit: () -> Unit,
     onToggle: (String, Boolean) -> Unit, onDelete: (String) -> Unit,
 ) {
     val palette = LocalPalette.current
@@ -225,8 +225,17 @@ internal fun ScheduleConfirmationCard(
                 if (expanded && job.catchUpMinutes >= 0) {
                     Text("错过任务时 · " + catchUpLabel(job.catchUpMinutes), color = palette.subtext0, fontSize = 13.sp)
                 }
-                if (job.enabled && !exactAlarm) {
-                    Text("未授权精确闹钟，可能延迟", color = palette.peach, fontSize = 13.sp)
+            }
+            if (job.enabled && warnings.isNotEmpty()) {
+                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(onClick = onOpenAutomation)
+                    .padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    val hint = when {
+                        expanded -> warnings.joinToString("\n")
+                        warnings.size == 1 -> warnings.first()
+                        else -> "${warnings.first()}等 ${warnings.size} 项"
+                    }
+                    Text(hint, Modifier.weight(1f), color = palette.lavender, fontSize = 13.sp, lineHeight = 19.sp)
+                    Text("›", Modifier.padding(start = 8.dp), color = palette.lavender, fontSize = 18.sp)
                 }
             }
             HorizontalDivider(color = palette.surface1)
