@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.provider.Settings
 import android.util.Base64
 import com.muse.agent.ScheduleChange
 import com.muse.agent.ScheduleSpec
@@ -67,16 +68,31 @@ class AndroidActions(
         return launch(Intent.createChooser(send, "分享"), "已打开系统分享。")
     }
 
-    override suspend fun openApp(name: String): String {
+    override suspend fun openApp(name: String, inspect: Boolean): String {
         val needle = name.trim()
         if (needle.isEmpty()) return "错误：name 不能为空。"
+        suspend fun open(intent: Intent, label: String): String {
+            val result = launch(intent, if (inspect) "已打开 $label。" else "已请求打开$label。")
+            return if (inspect) withFreshTree(result, 700) else result
+        }
+        if (needle in setOf("设置", "手机设置", "系统设置", "com.android.settings")) {
+            return open(Intent(Settings.ACTION_SETTINGS), "系统设置")
+        }
         val pm = app.packageManager
         if (needle.contains('.')) {
             pm.getLaunchIntentForPackage(needle)?.let {
-                return withFreshTree(launch(it, "已打开 $needle。"), 700)
+                return open(it, needle)
             }
         }
         val matches = launcherMatches(pm, needle)
+        if (!inspect) {
+            // A partial package or label match is insufficient for a single-target request.
+            val exact = matches.singleOrNull { (label, pkg) ->
+                label.equals(needle, true) || pkg.equals(needle, true)
+            } ?: return "错误：无法唯一匹配「$needle」，请提供完整应用名。"
+            val intent = pm.getLaunchIntentForPackage(exact.second) ?: return "错误：无法启动 $needle。"
+            return open(intent, exact.first)
+        }
         if (matches.isEmpty()) {
             return "没有找到叫「$needle」的已安装 App。"
         }
@@ -89,7 +105,7 @@ class AndroidActions(
         } ?: matches.first()
         val intent = pm.getLaunchIntentForPackage(chosen.second)
             ?: return "错误：无法启动 ${chosen.first}。"
-        return withFreshTree(launch(intent, "已打开 ${chosen.first}。"), 700)
+        return open(intent, chosen.first)
     }
 
     @Suppress("DEPRECATION")

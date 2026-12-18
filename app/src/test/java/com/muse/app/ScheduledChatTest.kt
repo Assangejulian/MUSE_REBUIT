@@ -3,12 +3,14 @@ package com.muse.app
 import android.app.KeyguardManager
 import android.os.Looper
 import android.os.PowerManager
+import android.provider.Settings
 import androidx.lifecycle.viewModelScope
 import com.muse.agent.ChatMode
 import com.muse.llm.MuseJson
 import com.muse.memory.ScheduleEntity
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -40,6 +42,8 @@ class ScheduledChatTest {
     private lateinit var vm: ChatViewModel
     private val finish = """{"tool_calls":[{"id":"end","function":{"name":"finish","arguments":"{}"}}]}"""
     @Volatile private var fixedReply: String? = null
+    @Volatile private var classification = """{"intent":"CHAT","direct":false}"""
+    private val previews = CopyOnWriteArrayList<List<String>>()
     private val state get() = vm.state.value
 
     @Before @Suppress("DEPRECATION")
@@ -60,15 +64,21 @@ class ScheduledChatTest {
                 it.jsonObject.getValue("function").jsonObject.getValue("name").jsonPrimitive.content
             }.toSet()
             offers.add(tools)
-            val last = json.getValue("messages").jsonArray.last().jsonObject
+            val messages = json.getValue("messages").jsonArray
+            val routing = messages.first().jsonObject.getValue("content").jsonPrimitive.content.startsWith("Classify the LAST")
+            if (routing) previews.add(messages.drop(1).map { it.jsonObject.getValue("content").jsonPrimitive.content })
+            val last = messages.last().jsonObject
             val text = last.getValue("content").jsonPrimitive.content
             val delta = fixedReply ?: when {
+                routing -> """{"content":${JsonPrimitive(classification)}}"""
                 last["name"]?.jsonPrimitive?.content == "ui_status" -> finish
                 last.getValue("role").jsonPrimitive.content == "tool" -> """{"content":"done"}"""
                 text.startsWith("【定时任务") ->
                     """{"tool_calls":[{"id":"check","function":{"name":"ui_status","arguments":"{}"}}]}"""
                 tools == setOf("muse_status") ->
                     """{"tool_calls":[{"id":"health","function":{"name":"muse_status","arguments":"{}"}}]}"""
+                tools == setOf("open_app") && ("设置" in text || "设置" in classification) ->
+                    """{"tool_calls":[{"id":"settings","function":{"name":"open_app","arguments":"{\"name\":\"设置\"}"}}]}"""
                 "open_app" in tools -> """{"tool_calls":[{"id":"app","function":{"name":"open_app","arguments":"{\"name\":\"计算器\"}"}}]}"""
                 else -> """{"content":"当前无法使用手机工具"}"""
             }
@@ -154,6 +164,105 @@ class ScheduledChatTest {
         assertTrue("open_app" in send("打开计算器"))
     }
 
+    @Test fun settingsFollowUpAfterHealthCheckLaunchesOnlyAndroidSettings() {
+        val result = scheduledResult()
+        vm.openSession(result)
+        await { state.session?.id == result }
+        assertEquals(setOf("muse_status"), send("看看能不能调整手机设置，让你在手机熄屏后自动亮屏执行任务。"))
+        val before = offers.size
+        assertEquals(setOf("open_app"), send("打开我的设置瞧瞧？"))
+        assertEquals(before + 1, offers.size)
+        assertEquals("open_app", state.messages.last().tools.single().name)
+        assertEquals("已请求打开系统设置。", state.messages.last().content)
+        assertEquals(Settings.ACTION_SETTINGS, shadowOf(app).nextStartedActivity?.action)
+        assertTrue(send("怎么打开设置？").isEmpty())
+        assertEquals(null, shadowOf(app).nextStartedActivity)
+    }
+
+    @Test fun inferredLaunchIsScopedWithoutLeakingClassifierTrafficIntoTheChat() {
+        val request = "麻烦把系统设置调出来呗"
+        classification = """{"intent":"OPEN","direct":true,"app":"设置"}"""
+        assertTrue(send(request).isEmpty())
+        assertEquals(listOf(emptySet(), setOf("open_app")), offers.toList())
+        assertEquals(listOf(listOf(request)), previews.toList())
+        assertEquals(Settings.ACTION_SETTINGS, shadowOf(app).nextStartedActivity?.action)
+        val saved = runBlocking { graph.sessions.listMessages(state.session!!.id) }
+        assertEquals(listOf("user", "assistant", "tool", "assistant"), saved.map { it.role })
+        assertFalse(saved.any { "intent" in it.content.orEmpty() || it.role == "system" })
+        assertEquals(null, state.runningMode)
+        assertFalse(graph.scheduleHost.mutex.isLocked)
+    }
+
+    @Test fun reviewingAReferenceRequiresAnotherSendAndKeepsOnlyTheProposedGrant() {
+        send("打开设置")
+        assertEquals(Settings.ACTION_SETTINGS, shadowOf(app).nextStartedActivity?.action)
+        classification = """{"intent":"OPEN","direct":false,"app":"设置"}"""
+        val text = "再帮我把它调出来吧"
+        assertTrue(send(text).isEmpty())
+        assertEquals(listOf("打开设置", text), previews.single())
+        assertEquals(text, state.suggestion)
+        assertTrue(state.messages.last().content.contains("设置"))
+        vm.reviewTask()
+        assertTrue(state.reviewing)
+        assertEquals(text, state.input)
+        assertEquals(null, shadowOf(app).nextStartedActivity)
+        vm.send()
+        await { !state.running }
+        assertEquals(listOf(setOf("open_app"), emptySet(), setOf("open_app")), offers.toList())
+        assertEquals(Settings.ACTION_SETTINGS, shadowOf(app).nextStartedActivity?.action)
+        assertEquals(null, state.reviewPlan)
+        assertEquals(ChatMode.AUTO, state.mode)
+    }
+
+    @Test fun changingDraftOrSessionCannotSpendAPreviousApproval() {
+        val first = state.session!!.id
+        classification = """{"intent":"DEVICE","direct":true}"""
+        send("打开QQ给好友发消息")
+        vm.reviewTask()
+        assertTrue(state.reviewing)
+        vm.onInput("你好")
+        assertFalse(state.reviewing)
+        assertEquals(null, state.reviewPlan)
+        vm.send()
+        await { !state.running }
+        assertTrue(offers.all { it.isEmpty() })
+        send("打开QQ给好友发消息")
+        vm.reviewTask()
+        vm.newSession()
+        await { state.session?.id != first }
+        assertEquals(null, state.reviewPlan)
+        assertFalse(state.reviewing)
+        classification = """{"intent":"OPEN","direct":true,"app":"QQ"}"""
+        send("那打开它吧", "自动判断未完成，本轮仅聊天。")
+        assertEquals(listOf("那打开它吧"), previews.last())
+        assertTrue(offers.all { it.isEmpty() })
+        assertEquals(null, state.suggestion)
+        vm.openSession(first)
+        await { state.session?.id == first }
+        assertFalse(state.reviewing)
+        assertEquals(null, state.reviewPlan)
+    }
+
+    @Test fun unsupportedClassifierFallsBackWithoutDeviceToolsAndNeverPersistsTheClassification() {
+        classification = """{"intent":"SHELL","direct":true}"""
+        send("你试试吧", "自动判断未完成，本轮仅聊天。")
+        assertEquals(listOf(emptySet<String>(), emptySet()), offers.toList())
+        assertEquals(null, state.reviewPlan)
+        assertEquals(null, shadowOf(app).nextStartedActivity)
+        assertTrue(state.messages.none { "SHELL" in it.content })
+        assertEquals(setOf("open_app"), send("打开设置"))
+        assertEquals(Settings.ACTION_SETTINGS, shadowOf(app).nextStartedActivity?.action)
+    }
+
+    @Test fun manualChoicesNeverInvokeTheClassifier() {
+        vm.setMode(ChatMode.CHAT)
+        vm.toggleExtraTool("note_save")
+        assertEquals(setOf("note_save"), send("调出微信"))
+        vm.setMode(ChatMode.TASK)
+        assertTrue("open_app" in send("再试一下"))
+        assertTrue(previews.isEmpty())
+    }
+
     @Test fun textAloneNeverConfirmsDeviceExecutionOrCausesAnAutomaticRetry() {
         fixedReply = """{"content":"当前无法使用手机工具"}"""
         scheduledResult("失败：模型未调用操作工具")
@@ -166,6 +275,11 @@ class ScheduledChatTest {
     @Test fun finishOnlyDoesNotCountAsADoneAction() {
         fixedReply = finish
         scheduledResult("失败：模型未调用操作工具")
+        assertEquals(setOf("open_app"), send("打开计算器"))
+        assertTrue(state.messages.last().error)
+        assertTrue("未授权" in state.messages.last().content)
+        assertEquals(null, shadowOf(app).nextStartedActivity)
+        vm.setMode(ChatMode.TASK)
         assertTrue("open_app" in send("打开计算器", "已提供工具，模型未执行操作。"))
     }
 

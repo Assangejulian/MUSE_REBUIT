@@ -298,6 +298,15 @@ class MuseUiTest {
         compose.onNodeWithText("自动·任务").assertIsDisplayed()
         assertEquals(0, sends)
         capture("draft")
+        compose.runOnIdle {
+            state.value = state.value.copy(input = "", running = true, runningMode = ChatMode.AUTO,
+                messages = listOf(UiMessage("u", "user", "帮忙把设置调出来吧？")))
+        }
+        compose.onNodeWithText("判断中").assertIsDisplayed()
+        capture("intent-routing")
+        compose.runOnIdle {
+            state.value = ChatUiState(input = "打开相机")
+        }
         compose.onNodeWithText("自动·任务").performClick()
         compose.onNodeWithText("聊天").performClick()
         compose.onNodeWithText("允许的工具").assertIsDisplayed()
@@ -323,7 +332,7 @@ class MuseUiTest {
                     onSaveSchedule = { _, _, _, _, _, _, _ -> error("Unexpected edit") },
                     onToggleSchedule = { _, _ -> error("Unexpected toggle") }, onDeleteSchedule = { error("Unexpected deletion") },
                     state = ChatUiState(suggestion = "再试一次", messages = listOf(
-                        UiMessage("u", "user", "再试一次"), UiMessage("a", "assistant", "这可能需要切换到任务模式。"),
+                        UiMessage("u", "user", "再试一次"), UiMessage("a", "assistant", "请确认是否要打开「设置」。"),
                     )), onInput = {}, onSend = { error("Review must not send") }, onStop = {},
                     onNewSession = {}, onOpenSessions = {}, onOpenSettings = {}, onToggleModel = {},
                     onReviewTask = { reviewed = true },
@@ -332,7 +341,7 @@ class MuseUiTest {
         }
         compose.onNodeWithText("Flash").assertIsDisplayed()
         compose.onNodeWithContentDescription("设置").assertIsDisplayed()
-        compose.onNodeWithText("转为任务并检查内容").performClick()
+        compose.onNodeWithText("检查任务内容").performClick()
         assertTrue(reviewed)
         capture("review-compact")
     }

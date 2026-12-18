@@ -141,9 +141,12 @@ fun ChatScreen(
     val style = LocalMuseStyle.current
     val context = LocalContext.current
     val listState = rememberLazyListState()
-    val preview = remember(state.input, state.mode, state.reviewing, state.progress != null) {
-        if (state.reviewing || state.progress != null && state.input.isBlank()) ChatMode.TASK
-        else planMessage(state.input, state.mode).mode
+    val preview = remember(state.input, state.mode, state.reviewing, state.runningMode) {
+        when {
+            state.reviewing -> ChatMode.TASK
+            state.input.isBlank() && state.runningMode != null -> state.runningMode
+            else -> planMessage(state.input, state.mode).mode
+        }
     }
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
@@ -289,6 +292,7 @@ fun ChatScreen(
             ModeChip(
                 mode = preview,
                 auto = state.mode == ChatMode.AUTO && !state.reviewing,
+                resolving = state.runningMode == ChatMode.AUTO && state.input.isBlank(),
                 onClick = { toolsOpen = true },
             )
             ModelChip(label = modelLabel(state.settings.model), onClick = { modelOpen = true })
@@ -372,7 +376,7 @@ fun ChatScreen(
         state.progress?.let { TaskBar(it, onPause, onShowBall) }
         if (state.suggestion != null && !state.running) {
             TextButton(onClick = onReviewTask, modifier = Modifier.padding(horizontal = 12.dp)) {
-                Text("转为任务并检查内容", color = palette.lavender)
+                Text("检查任务内容", color = palette.lavender)
             }
         }
         if (state.error != null) {
@@ -591,12 +595,12 @@ private val ChatMode.label get() = when (this) {
 }
 
 @Composable
-private fun ModeChip(mode: ChatMode, auto: Boolean, onClick: () -> Unit) {
+private fun ModeChip(mode: ChatMode, auto: Boolean, resolving: Boolean, onClick: () -> Unit) {
     val palette = LocalPalette.current
     val style = LocalMuseStyle.current
     val task = mode == ChatMode.TASK
     Text(
-        text = if (auto && mode != ChatMode.AUTO) "自动·${mode.label}" else mode.label,
+        text = if (resolving) "判断中" else if (auto && mode != ChatMode.AUTO) "自动·${mode.label}" else mode.label,
         maxLines = 1,
         color = if (task) MaterialTheme.colorScheme.onPrimary else palette.lavender,
         fontSize = 12.sp,

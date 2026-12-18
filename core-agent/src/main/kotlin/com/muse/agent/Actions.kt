@@ -26,7 +26,7 @@ data class ScheduleChange(
 interface ActionPort {
     suspend fun openUrl(url: String): String
     suspend fun shareText(text: String): String
-    suspend fun openApp(name: String): String
+    suspend fun openApp(name: String, inspect: Boolean = true): String
     suspend fun shizukuStatus(): String
     suspend fun shell(command: String): String
     suspend fun uiDump(): String

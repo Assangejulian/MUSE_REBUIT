@@ -5,7 +5,9 @@ import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.muse.agent.ChatMode
+import com.muse.agent.MessagePlan
 import com.muse.agent.planMessage
+import com.muse.agent.resolvePlan
 import com.muse.agent.ScheduleChange
 import com.muse.agent.AgentConfig
 import com.muse.agent.AgentEvent
@@ -74,6 +76,8 @@ data class ChatUiState(
     val progress: TaskProgress? = null,
     val suggestion: String? = null,
     val reviewing: Boolean = false,
+    val reviewPlan: MessagePlan? = null,
+    val runningMode: ChatMode? = null,
     val error: String? = null,
     val settings: MuseSettings = MuseSettings(),
     val update: UpdateState = UpdateState.Idle,
@@ -234,6 +238,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     error = null,
                     suggestion = null,
                     reviewing = false,
+                    reviewPlan = null,
                     mode = draft?.mode ?: ChatMode.AUTO,
                     extraTools = draft?.extraTools.orEmpty(),
                 )
@@ -242,7 +247,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun onInput(value: String) {
-        _state.update { it.copy(input = value, suggestion = null, reviewing = it.reviewing && value.isNotBlank(), error = null) }
+        _state.update {
+            if (value == it.input) it else it.copy(input = value, suggestion = null,
+                reviewing = false, reviewPlan = null, error = null)
+        }
     }
 
     fun saveOnboarding(apiKey: String, model: String, baseUrl: String) {
@@ -292,7 +300,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setMode(mode: ChatMode) {
         _state.update {
-            it.copy(mode = mode, reviewing = false, suggestion = null,
+            it.copy(mode = mode, reviewing = false, suggestion = null, reviewPlan = null,
                 extraTools = if (mode == ChatMode.CHAT) it.extraTools else emptySet())
         }
     }
@@ -300,7 +308,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     fun reviewTask() {
         _state.update {
             val request = it.suggestion ?: return@update it
-            if (it.input.isNotBlank()) it else it.copy(input = request, reviewing = true, suggestion = null)
+            if (it.input.isNotBlank() || it.reviewPlan == null) it else it.copy(input = request, reviewing = true, suggestion = null)
         }
     }
 
@@ -359,16 +367,14 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             _state.update { it.copy(error = "定时任务正在运行，稍后再发。") }
             return
         }
-        val plan = planMessage(text, if (draft.reviewing) ChatMode.TASK else draft.mode, draft.extraTools)
-        val task = if (plan.needsOverlay) TaskControl(getApplication()) { progress ->
-            _state.update { it.copy(progress = progress) }
-        } else null
-        control = task
+        val preview = draft.reviewPlan?.takeIf { draft.reviewing }?.copy(reviewLabel = null)
+            ?: planMessage(text, draft.mode, draft.extraTools)
         _state.update {
             it.copy(input = "", error = null, running = true, suggestion = null, reviewing = false,
-                progress = if (task == null) null else TaskProgress())
+                reviewPlan = null, runningMode = preview.mode)
         }
         runJob = viewModelScope.launch {
+            var task: TaskControl? = null
             val assistantId = UUID.randomUUID().toString()
             var usedTool = false
             try {
@@ -381,21 +387,38 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         id = assistantId, role = "assistant", content = "", streaming = true,
                     ))
                 }
-                task?.start(settings, ::stop)
+                val config = AgentConfig(
+                    apiKey = settings.keyForModel(), baseUrl = settings.baseUrl, model = settings.model,
+                    reasoningEffort = settings.reasoningEffort, thinkingEnabled = settings.thinkingEnabled,
+                    maxTokens = settings.maxTokens, provider = settings.resolvedProvider(), toolNames = emptyList(),
+                )
+                val plan = resolvePlan(graph.llm, preview, text, history, config)
+                if (plan.reviewLabel != null) {
+                    val notice = "请确认是否要" + plan.reviewLabel + "。"
+                    graph.sessions.saveMessage(sid, ChatMessage(role = "assistant", content = notice))
+                    patchAssistant(assistantId) { it.copy(content = notice) }
+                    _state.update {
+                        if (it.input.isBlank() && it.mode == ChatMode.AUTO) it.copy(suggestion = text, reviewPlan = plan) else it
+                    }
+                    return@launch
+                }
+                _state.update {
+                    val hint = if (plan.inferenceFailed && it.input.isBlank()) "自动判断未完成，本轮仅聊天。" else it.error
+                    it.copy(runningMode = plan.mode, error = hint)
+                }
+                if (plan.needsOverlay) {
+                    task = TaskControl(getApplication()) { progress -> _state.update { it.copy(progress = progress) } }
+                    control = task
+                    _state.update { it.copy(progress = TaskProgress()) }
+                    task.start(settings, ::stop)
+                }
                 graph.agent.run(
                     history = history,
                     userText = text,
-                    config = AgentConfig(
-                        apiKey = settings.keyForModel(),
-                        baseUrl = settings.baseUrl,
-                        model = settings.model,
-                        reasoningEffort = settings.reasoningEffort,
-                        thinkingEnabled = settings.thinkingEnabled,
-                        maxTokens = settings.maxTokens,
+                    config = config.copy(
                         toolNames = plan.tools,
-                        healthText = if (task == null) null else graph.actions.deviceHealth(),
-                        provider = settings.resolvedProvider(),
-                        reviewAmbiguous = plan.mode == ChatMode.AUTO,
+                        launchTarget = plan.launchTarget,
+                        healthText = if (task == null || plan.launchTarget != null) null else graph.actions.deviceHealth(),
                         paused = task?.paused,
                         beforeTool = task?.let { it::requireScreen },
                     ),
@@ -429,19 +452,16 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         is AgentEvent.TurnMessage -> {
                             graph.sessions.saveMessage(sid, event.message)
                         }
-                        AgentEvent.SuggestTask -> {
-                            _state.update { if (it.input.isBlank()) it.copy(suggestion = text) else it }
-                            patchAssistant(assistantId) { it.copy(content = "这可能需要切换到任务模式。") }
-                        }
                         is AgentEvent.Failed -> patchAssistant(assistantId) {
                             it.copy(error = true, content = event.message)
                         }
                         is AgentEvent.Completed -> {
                             patchAssistant(assistantId) {
-                                it.copy(content = it.content.ifBlank { event.assistant.content.orEmpty() })
+                                val answer = event.assistant.content.orEmpty()
+                                it.copy(content = if (plan.launchTarget != null) answer else it.content.ifBlank { answer })
                             }
                             // A manual task can also be a plain question. Warn only for clear commands.
-                            if (task != null && !usedTool && planMessage(text).needsOverlay) {
+                            if (task != null && !usedTool && (draft.mode == ChatMode.AUTO || planMessage(text).needsOverlay)) {
                                 _state.update { if (it.input.isBlank()) it.copy(error = "已提供工具，模型未执行操作。") else it }
                             }
                         }
@@ -465,7 +485,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 } finally {
                     graph.scheduleHost.mutex.unlock()
                 }
-                _state.update { it.copy(running = false, progress = null) }
+                _state.update { it.copy(running = false, progress = null, runningMode = null) }
                 patchAssistant(assistantId) { it.copy(streaming = false) }
             }
         }

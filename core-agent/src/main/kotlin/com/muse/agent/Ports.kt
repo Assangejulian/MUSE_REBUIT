@@ -120,6 +120,15 @@ private fun scheduleProperties(update: Boolean) = buildJsonObject {
     flag("enabled", "False pauses, true enables. New jobs default to true.")
 }
 
+internal fun openAppTool(target: String? = null) = toolSchema(
+    name = "open_app",
+    description = "Launch an installed app by its display name or package name.",
+    properties = if (target == null) buildProps("name" to "App label or package name") else buildJsonObject {
+        put("name", buildEnumProp("Requested app only", listOf(target)))
+    },
+    required = listOf("name"),
+)
+
 fun museToolDefinitions(): List<ToolDefinition> = listOf(
     toolSchema(
         name = "muse_status",
@@ -180,12 +189,7 @@ fun museToolDefinitions(): List<ToolDefinition> = listOf(
         properties = buildProps("text" to "Text to share"),
         required = listOf("text"),
     ),
-    toolSchema(
-        name = "open_app",
-        description = "Launch an installed app by its display name or package name.",
-        properties = buildProps("name" to "App label or package name"),
-        required = listOf("name"),
-    ),
+    openAppTool(),
     toolSchema(
         name = "ui_status",
         description = "Check Accessibility and Shizuku. Accessibility is preferred for reading/clicking nodes.",
@@ -328,9 +332,9 @@ fun museToolDefinitions(): List<ToolDefinition> = listOf(
     ),
 )
 
-internal const val MUSE_CAPABILITIES = """Muse is an Android assistant. The app supports chat, search, notes, memory, phone control, a floating ball and scheduled reminders, replies or device actions (once, daily, weekdays). Chat cards edit, pause, resume or delete saved jobs. Only the tools offered this turn can act. Never claim to have checked permissions without a current snapshot. Settings → 设备 → 自动化运行保障 has diagnostics, the manual one-minute wake test, missed-run policy and optional resident monitoring. Updates are in 设置 → 更新."""
+internal const val MUSE_CAPABILITIES = """Muse is an Android assistant. The app supports chat, search, notes, memory, phone control, a floating ball and scheduled reminders, replies or device actions (once, daily, weekdays). Chat cards edit, pause, resume or delete saved jobs. Only the tools offered this turn can act. Never claim to have checked permissions without a current snapshot. Inside Muse, 设置 → 设备 → 自动化运行保障 has diagnostics, the manual one-minute wake test, missed-run policy and optional resident monitoring. Updates are in 设置 → 更新."""
 
-internal const val AUTOMATION_GUIDE = """Use the current device_health snapshot over old messages. A registered boot receiver or saved preference does not prove startup. RESIDENT_STARTED means confirmed startup from this boot broadcast. RECEIVED confirms delivery only. UNKNOWN means no evidence. The resident monitor can resume after first unlock if Android allows it. It waits for deadlines, without continuous polling or a wake lock. Do not invent battery percentages or guarantee vendor behavior. For screen-off device tasks, secure_lock=true means Muse waits for the user to unlock. Muse cannot take or enter lock credentials. Never ask for a lock password or PIN. With no secure lock, automatic wake is optional and not guaranteed. A previous wake test is historical only. Mention only relevant issues. Never activate a test, grant permissions or change resident mode on the user's behalf."""
+internal const val AUTOMATION_GUIDE = """Use the current device_health snapshot over old messages. A registered boot receiver or saved preference does not prove startup. RESIDENT_STARTED means confirmed startup from this boot broadcast. RECEIVED confirms delivery only. UNKNOWN means no evidence. The resident monitor can resume after first unlock if Android allows it. It waits for deadlines, without continuous polling or a wake lock. Do not invent battery percentages or guarantee vendor behavior. For screen-off device tasks, secure_lock=true means Muse waits for the user to unlock, without attempting automatic wake. Battery exemptions and resident monitoring cannot change this. Muse cannot take or enter lock credentials. Never ask for a lock password or PIN. With no secure lock, automatic wake is optional and not guaranteed. A previous wake test is historical only. Mention only relevant issues. Never activate a test, grant permissions or change resident mode on the user's behalf."""
 
 internal const val SCHEDULE_PROMPT = """Manage timed jobs only on explicit user requests. Ask when timing or the target is unclear.
 Create with schedule_task. For reminders use chat + remind, for generated replies chat + now, for phone actions task + unlock by default.

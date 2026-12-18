@@ -5,7 +5,6 @@ import com.muse.llm.ChatRequest
 import com.muse.llm.LlmClient
 import com.muse.llm.LlmEvent
 import com.muse.llm.MuseJson
-import com.muse.llm.toolSchema
 import com.muse.llm.ToolCall
 import com.muse.llm.ModelProvider
 import com.muse.llm.modelSupportsVision
@@ -33,10 +32,10 @@ data class AgentConfig(
     val toolNames: List<String>? = null,
     val healthText: String? = null,
     val provider: ModelProvider? = null,
-    val reviewAmbiguous: Boolean = false,
     val paused: StateFlow<Boolean>? = null,
     val beforeTool: (() -> Unit)? = null,
     val retryOnFailure: Boolean = false,
+    val launchTarget: String? = null,
 )
 
 sealed class AgentEvent {
@@ -45,7 +44,6 @@ sealed class AgentEvent {
     data class ToolStarted(val name: String, val args: String) : AgentEvent()
     data class ToolFinished(val name: String, val result: String, val ok: Boolean) : AgentEvent()
     data class TurnMessage(val message: ChatMessage) : AgentEvent()
-    data object SuggestTask : AgentEvent()
     data class Failed(val message: String) : AgentEvent()
     data class Completed(val assistant: ChatMessage) : AgentEvent()
 }
@@ -67,20 +65,22 @@ class AgentRuntime(
     ): Flow<AgentEvent> = flow {
         val memoryText = runCatching { memory.read() }.getOrDefault("")
         val messages = ArrayList<ChatMessage>()
-        val tools = if (config.reviewAmbiguous) {
-            listOf(toolSchema("suggest_task", "Request user approval for a task. Does not execute it."))
+        val tools = if (config.launchTarget != null && config.toolNames == listOf("open_app")) {
+            listOf(openAppTool(config.launchTarget))
         } else toolsForRun(config.toolNames)
         val allowed = tools.map { it.function.name }.toSet()
         val prompt = when {
-            config.reviewAmbiguous -> "You are Muse. Never request or reveal API keys. Answer normally in the user's language. Only if the latest request requires an action, call suggest_task once. Never claim an action was performed."
             tools.isEmpty() -> "You are Muse. Never request or reveal API keys. Answer in the user's language. This is a conversation. No actions or tools are available."
+            config.launchTarget != null ->
+                "You are Muse. The user wants to open the app specified by the open_app schema. Use that tool once now. 设置 means Android system settings. Report only the launch result in the user's language. Do not claim to read or change settings. Never request or reveal API keys."
             config.toolNames != null && allowed.any { it.startsWith("schedule_") } ->
                 "You are Muse. Use only the available tools. Reply in the user's language. Never request or reveal API keys.\n$SCHEDULE_PROMPT"
+            config.toolNames != null && "ui_snapshot" in allowed ->
+                "You are Muse. Work only on the user's current phone request. Use ui_snapshot first to inspect, OCR if needed. Only use the tools available now. Stop on a blocklist refusal. Never ask for passwords or API keys. Confirm results from fresh evidence in the user's language."
             config.toolNames != null -> "You are Muse. Use only the available tools when needed. Answer in the user's language. Never request or reveal API keys. Stop if the user's blocklist refuses an action."
             else -> SYSTEM_PROMPT
         }
-        val inspect = !config.reviewAmbiguous && (allowed == setOf("muse_status") ||
-            "schedule_task" in allowed || "schedule_update" in allowed)
+        val inspect = allowed == setOf("muse_status") || "schedule_task" in allowed || "schedule_update" in allowed
         val health = config.healthText ?: if (inspect) runCatching { actions.deviceHealth() }.getOrNull() else null
         val guidance = buildString {
             appendLine(prompt)
@@ -174,16 +174,20 @@ class AgentRuntime(
                     emit(AgentEvent.Completed(assistant))
                     return@flow
                 }
-                if (config.reviewAmbiguous && calls.singleOrNull()?.function?.name == "suggest_task") {
-                    val suggestion = ChatMessage(role = "assistant", content = "这可能需要切换到任务模式。")
-                    persist(suggestion)
-                    emit(AgentEvent.SuggestTask)
-                    emit(AgentEvent.Completed(suggestion))
+                // Validate the whole batch before the first action or history write.
+                if (calls.any { it.function.name !in allowed }) {
+                    fail("本轮包含未授权的工具，已拦截。")
                     return@flow
                 }
-                // Validate the whole batch before the first action or history write.
-                if (config.reviewAmbiguous || calls.any { it.function.name !in allowed }) {
-                    fail("本轮包含未授权的工具，已拦截。")
+                if (allowed == setOf("keyevent") && (calls.size != 1 || round != 0 ||
+                    parseArgs(calls[0].function.arguments).string("name").uppercase() !in setOf("HOME", "BACK"))) {
+                    fail("本轮只能返回桌面或上一页。")
+                    return@flow
+                }
+                // Enforce the requested target locally even if the provider ignores the schema.
+                if (config.launchTarget != null && (calls.size != 1 || calls[0].function.name != "open_app" ||
+                    parseArgs(calls[0].function.arguments).string("name") != config.launchTarget)) {
+                    fail("本轮只能打开指定应用一次。")
                     return@flow
                 }
                 messages += assistant
@@ -203,7 +207,7 @@ class AgentRuntime(
                         "同一个 Tool 用相同参数调用了 3 次。请停止重复，换策略或直接回答用户。"
                     } else {
                         config.beforeTool?.invoke()
-                        execute(call)
+                        execute(call, inspectApp = config.launchTarget == null)
                     }
                     val clipped = clip(result)
                     val ok = !clipped.startsWith("错误：") && count < 3
@@ -219,6 +223,13 @@ class AgentRuntime(
                     )
                     messages += toolMsg
                     persist(toolMsg)
+                    if (config.launchTarget != null) {
+                        // Report the local result without requesting another action or invented instructions.
+                        val receipt = ChatMessage(role = "assistant", content = clipped)
+                        persist(receipt)
+                        emit(AgentEvent.Completed(receipt))
+                        return@flow
+                    }
                     if (call.function.name == "finish") {
                         finishedByTool = true
                     }
@@ -243,7 +254,7 @@ class AgentRuntime(
 
     private var lastSeeScreenImage: String? = null
 
-    private suspend fun execute(call: ToolCall): String {
+    private suspend fun execute(call: ToolCall, inspectApp: Boolean): String {
         val args = parseArgs(call.function.arguments)
         return try {
             withContext(Dispatchers.IO) {
@@ -279,7 +290,7 @@ class AgentRuntime(
                     }
                     "open_app" -> {
                         val name = args.string("name")
-                        if (name.isBlank()) "错误：name 不能为空。" else actions.openApp(name)
+                        if (name.isBlank()) "错误：name 不能为空。" else actions.openApp(name, inspectApp)
                     }
                     "ui_status" -> actions.uiStatus()
                     "ui_snapshot" -> actions.uiSnapshot()

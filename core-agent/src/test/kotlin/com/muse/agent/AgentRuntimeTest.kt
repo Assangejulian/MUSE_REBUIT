@@ -50,7 +50,7 @@ class FakePorts : MemoryPort, NotePort, DevicePort, HttpPort, SearchPort, Action
     override suspend fun search(query: String): String = "search:$query"
     override suspend fun openUrl(url: String): String = "open:$url"
     override suspend fun shareText(text: String): String = "share:$text"
-    override suspend fun openApp(name: String): String = "app:$name"
+    override suspend fun openApp(name: String, inspect: Boolean): String = "app:$name"
     override suspend fun shizukuStatus(): String = "shizuku=fake"
     override suspend fun shell(command: String): String = "shell:$command"
     override suspend fun uiDump(): String = "* 设置  [0,0][100,100]"
@@ -177,8 +177,46 @@ class AgentRuntimeTest {
         assertFalse("muse_status" in planMessage("每天中午12点自动亮屏打开相机").tools.orEmpty())
     }
 
+    @Test fun conversationalLaunchRequestsDoNotTurnQuestionsIntoActions() {
+        for (text in listOf("打开我的设置瞧瞧？", "打开我的设置瞧瞧?", "请帮我打开系统设置看看？",
+            "打开手机设置？", "打开设置", "打开相机看一下？", "帮我打开QQ瞅瞅？")) {
+            val plan = planMessage(text)
+            assertEquals(text, listOf("open_app"), plan.tools)
+            assertTrue(text, plan.needsOverlay)
+            assertEquals(text, emptyList<String>(), planMessage(text, ChatMode.CHAT).tools)
+        }
+        for (text in listOf("能不能打开手机设置？", "打开相机然后拍照？", "打开设置再发消息？",
+            "打开「设置」瞧瞧？", "打开相机拍照？")) {
+            assertEquals(text, ChatMode.AUTO, planMessage(text).mode)
+            assertTrue(planMessage(text).tools.orEmpty().isEmpty())
+        }
+        for (text in listOf("打开地图可以吗", "怎么打开设置？", "打开我的设置安全吗？",
+            "不要打开我的设置瞧瞧？", "打开设置会怎样？", "打开设置为什么失败？",
+            "打开相机了吗？", "翻译：打开我的设置瞧瞧？",
+            "打开设置后会怎样？", "打开设置看看有没有风险？")) {
+            assertEquals(text, ChatMode.CHAT, planMessage(text).mode)
+        }
+    }
+
+    @Test fun launchScopeRejectsWrongTargetsExtraCallsAndMixedBatches() = runTest {
+        val text = "打开我的设置瞧瞧？"
+        val plan = planMessage(text)
+        assertEquals("设置", plan.launchTarget)
+        fun open(name: String) = ToolCall("id", function = ToolFunctionCall("open_app", """{"name":"$name"}"""))
+        for (calls in listOf(listOf(open("其他应用")), listOf(open("设置"), open("设置")),
+            listOf(open("设置"), ToolCall("tap", function = ToolFunctionCall("tap", "{}"))))) {
+            val ports = FakePorts()
+            val llm = ScriptedLlm(mutableListOf({ ChatMessage(role = "assistant", toolCalls = calls) }))
+            val events = AgentRuntime(llm, ports, ports, ports, ports, ports, ports).run(emptyList(), text,
+                config.copy(toolNames = plan.tools, launchTarget = plan.launchTarget)).toList()
+            assertEquals(listOf("open_app"), llm.offered.single())
+            assertTrue(events.last() is AgentEvent.Failed)
+            assertTrue(events.none { it is AgentEvent.ToolStarted || it is AgentEvent.TurnMessage })
+        }
+    }
+
     @Test fun wakeFeasibilityIsReadOnlyAndDoesNotCaptureUnrelatedChat() {
-        assertTrue(planMessage("打开QQ给好友发消息").needsOverlay)
+        assertEquals(ChatMode.AUTO, planMessage("打开QQ给好友发消息").mode)
         for (text in listOf(
             "看看能不能给手机设置调整，让我们能在手机熄屏后打开手机输入锁屏密码执行任务",
             "看看我手机息屏了能不能自动亮屏跑任务？", "有锁屏密码能自动解锁执行任务吗？",
@@ -282,21 +320,6 @@ class AgentRuntimeTest {
             assertEquals(scope, llm.offered.single())
             assertTrue(events.last() is AgentEvent.Failed)
             assertTrue(events.none { it is AgentEvent.ToolStarted || it is AgentEvent.TurnMessage })
-            assertEquals("", ports.memory)
-        }
-    }
-
-    @Test
-    fun suggestionIsNeverAnExecutableOrStoredToolCall() = runTest {
-        for (names in listOf(listOf("suggest_task"), listOf("suggest_task", "memory_write"), listOf("memory_write"))) {
-            val ports = FakePorts()
-            val llm = ScriptedLlm(mutableListOf({ responseWith(*names.toTypedArray()) }))
-            val runtime = AgentRuntime(llm, ports, ports, ports, ports, ports, ports)
-            val events = runtime.run(emptyList(), "continue", config.copy(reviewAmbiguous = true)).toList()
-            assertEquals(listOf("suggest_task"), llm.offered.single())
-            assertTrue(events.none { it is AgentEvent.ToolStarted })
-            assertTrue(events.filterIsInstance<AgentEvent.TurnMessage>().all { it.message.toolCalls.isNullOrEmpty() })
-            assertEquals(names == listOf("suggest_task"), events.contains(AgentEvent.SuggestTask))
             assertEquals("", ports.memory)
         }
     }
