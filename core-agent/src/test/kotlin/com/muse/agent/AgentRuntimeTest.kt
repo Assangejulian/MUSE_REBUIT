@@ -177,6 +177,23 @@ class AgentRuntimeTest {
         assertFalse("muse_status" in planMessage("每天中午12点自动亮屏打开相机").tools.orEmpty())
     }
 
+    @Test fun wakeFeasibilityIsReadOnlyAndDoesNotCaptureUnrelatedChat() {
+        assertTrue(planMessage("打开QQ给好友发消息").needsOverlay)
+        for (text in listOf(
+            "看看能不能给手机设置调整，让我们能在手机熄屏后打开手机输入锁屏密码执行任务",
+            "看看我手机息屏了能不能自动亮屏跑任务？", "有锁屏密码能自动解锁执行任务吗？",
+            "帮我看看能否调整系统设置，熄屏后自动唤醒手机执行定时任务",
+        )) {
+            assertEquals(text, listOf("muse_status"), planMessage(text).tools)
+            assertFalse(planMessage(text).needsOverlay)
+            assertEquals(emptyList<String>(), planMessage(text, ChatMode.CHAT).tools)
+        }
+        for (text in listOf("如何修改锁屏密码？", "熄屏后能不能听歌", "不要检查熄屏后能不能自动执行任务",
+            "翻译：看看熄屏后能不能执行任务", "自动亮屏耗电吗？", "帮我写一个熄屏后能否自动亮屏的例子")) {
+            assertEquals(text, emptyList<String>(), planMessage(text).tools)
+        }
+    }
+
     @Test fun appKnowledgeAndStatusRespectPerTurnScope() = runTest {
         val ports = FakePorts()
         val llm = ScriptedLlm(MutableList(4) { { ChatMessage(role = "assistant", content = "done") } })

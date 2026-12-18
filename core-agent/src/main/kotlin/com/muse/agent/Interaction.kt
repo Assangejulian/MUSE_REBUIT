@@ -36,6 +36,15 @@ private object IntentPreview {
             """(?:有没有|是否|到底|现在|目前|已经|还|正常|在|运行|生效|开启|授权|打开|开|着|连接|启动|恢复|成功|可用|了|没|吗|呢|怎么样|如何|\s)*[?？]?$""",
         RegexOption.IGNORE_CASE,
     )
+    // Eligibility questions can mention changing settings without authorizing a change.
+    private val screenCondition = Regex("[息熄]屏|屏幕关闭|关屏|锁屏|锁了屏|有密码")
+    private val automationGoal = Regex("自动(?:亮屏|唤醒|解锁|执行|运行)|(?:执行|运行|跑)(?:定时)?任务|定时任务")
+    private val feasibility = Regex("能不能|能否|可不可以|是否可以|(?:能|可以)自动.*[吗?？]|行不行")
+    private val skipCheck = Regex("不要|不必|无需|别|不用|禁止|取消|不允许|不想|不需要|不许|翻译|解释|举例|写一|假设|模拟|教程|代码|脚本|[「」『』“”\"']")
+    private fun asksWakeEligibility(text: String) =
+        screenCondition.containsMatchIn(text) && automationGoal.containsMatchIn(text) &&
+            feasibility.containsMatchIn(text) && !skipCheck.containsMatchIn(text)
+
     private val aboutMuse = Regex(
         """^(?:(?:介绍一下|介绍下|告诉我|请问)\s*)?(?:你|muse|这个软件|本软件|本应用)(?:现在|都|到底|的|\s)*(?:会做什么|能做什么|有哪些功能|有什么功能|能干什么|支持什么|功能介绍|会什么|能做哪些事|怎么用)[?？]?$""",
         RegexOption.IGNORE_CASE,
@@ -94,7 +103,8 @@ private object IntentPreview {
         val intent = if (editing || creating) settingPhrase.replace(value, "") else value
         return when {
             aboutMuse.matches(value) -> chat
-            automationStatus.matches(value) -> MessagePlan(ChatMode.TASK, listOf("muse_status"))
+            automationStatus.matches(value) || (!editing && !creating && asksWakeEligibility(value)) ->
+                MessagePlan(ChatMode.TASK, listOf("muse_status"))
             scheduleList.matches(value) -> MessagePlan(ChatMode.TASK, listOf("schedule_list"))
             status.matches(value) -> MessagePlan(ChatMode.TASK, listOf("device_status"))
             inspection.matches(value) -> task

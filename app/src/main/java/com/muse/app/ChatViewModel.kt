@@ -98,7 +98,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private var sessionId: String? = null
     private var sessionJob: Job? = null
     private var control: TaskControl? = null
-    private val drafts = mutableMapOf<String, String>()
+    // Keep explicit choices with their chat, never inherit a scheduled run's permissions.
+    private data class Draft(val input: String, val mode: ChatMode, val extraTools: Set<String>)
+    private val drafts = mutableMapOf<String, Draft>()
 
     init {
         viewModelScope.launch {
@@ -216,21 +218,24 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             val session = if (create) graph.sessions.newSession() else graph.sessions.getOrCreateSession(id)
             val stored = graph.sessions.listMessages(session.id)
             sessionId?.let { previous ->
-                val text = _state.value.input
-                if (text.isBlank()) drafts.remove(previous) else drafts[previous] = text
+                val state = _state.value
+                if (state.input.isNotBlank() || state.mode != ChatMode.AUTO) {
+                    drafts[previous] = Draft(state.input, state.mode, state.extraTools)
+                }
             }
+            val draft = drafts.remove(session.id)
             sessionId = session.id
             _state.update {
                 it.copy(
                     ready = true,
                     session = session,
                     messages = foldMessagesForUi(stored),
-                    input = drafts.remove(session.id).orEmpty(),
+                    input = draft?.input.orEmpty(),
                     error = null,
                     suggestion = null,
                     reviewing = false,
-                    mode = ChatMode.AUTO,
-                    extraTools = emptySet(),
+                    mode = draft?.mode ?: ChatMode.AUTO,
+                    extraTools = draft?.extraTools.orEmpty(),
                 )
             }
         }
@@ -365,6 +370,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
         runJob = viewModelScope.launch {
             val assistantId = UUID.randomUUID().toString()
+            var usedTool = false
             try {
                 val history = graph.sessions.listMessages(sid)
                 val userMsg = ChatMessage(role = "user", content = text)
@@ -402,8 +408,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         is AgentEvent.ContentDelta -> patchAssistant(assistantId) {
                             it.copy(content = it.content + event.text)
                         }
-                        is AgentEvent.ToolStarted -> patchAssistant(assistantId) {
-                            it.copy(tools = it.tools + UiTool(event.name, event.args))
+                        is AgentEvent.ToolStarted -> {
+                            if (event.name != "finish") usedTool = true
+                            patchAssistant(assistantId) {
+                                it.copy(tools = it.tools + UiTool(event.name, event.args))
+                            }
                         }
                         is AgentEvent.ToolFinished -> patchAssistant(assistantId) {
                             val tools = it.tools.toMutableList()
@@ -427,8 +436,14 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         is AgentEvent.Failed -> patchAssistant(assistantId) {
                             it.copy(error = true, content = event.message)
                         }
-                        is AgentEvent.Completed -> patchAssistant(assistantId) {
-                            it.copy(content = it.content.ifBlank { event.assistant.content.orEmpty() })
+                        is AgentEvent.Completed -> {
+                            patchAssistant(assistantId) {
+                                it.copy(content = it.content.ifBlank { event.assistant.content.orEmpty() })
+                            }
+                            // A manual task can also be a plain question. Warn only for clear commands.
+                            if (task != null && !usedTool && planMessage(text).needsOverlay) {
+                                _state.update { if (it.input.isBlank()) it.copy(error = "已提供工具，模型未执行操作。") else it }
+                            }
                         }
                     }
                 }

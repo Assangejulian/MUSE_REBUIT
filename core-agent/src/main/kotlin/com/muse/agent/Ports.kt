@@ -330,7 +330,7 @@ fun museToolDefinitions(): List<ToolDefinition> = listOf(
 
 internal const val MUSE_CAPABILITIES = """Muse is an Android assistant. The app supports chat, search, notes, memory, phone control, a floating ball and scheduled reminders, replies or device actions (once, daily, weekdays). Chat cards edit, pause, resume or delete saved jobs. Only the tools offered this turn can act. Never claim to have checked permissions without a current snapshot. Settings → 设备 → 自动化运行保障 has diagnostics, the manual one-minute wake test, missed-run policy and optional resident monitoring. Updates are in 设置 → 更新."""
 
-internal const val AUTOMATION_GUIDE = """Use the current device_health snapshot over old messages. A registered boot receiver or saved preference does not prove startup. RESIDENT_STARTED means confirmed startup from this boot broadcast. RECEIVED confirms delivery only. UNKNOWN means no evidence. The resident monitor can resume after first unlock if Android allows it. It waits for deadlines, without continuous polling or a wake lock. Do not invent battery percentages or guarantee vendor behavior. A secure lock requires the user. A previous wake test is historical only. Mention only relevant issues. Never activate a test, grant permissions or change resident mode on the user's behalf."""
+internal const val AUTOMATION_GUIDE = """Use the current device_health snapshot over old messages. A registered boot receiver or saved preference does not prove startup. RESIDENT_STARTED means confirmed startup from this boot broadcast. RECEIVED confirms delivery only. UNKNOWN means no evidence. The resident monitor can resume after first unlock if Android allows it. It waits for deadlines, without continuous polling or a wake lock. Do not invent battery percentages or guarantee vendor behavior. For screen-off device tasks, secure_lock=true means Muse waits for the user to unlock. Muse cannot take or enter lock credentials. Never ask for a lock password or PIN. With no secure lock, automatic wake is optional and not guaranteed. A previous wake test is historical only. Mention only relevant issues. Never activate a test, grant permissions or change resident mode on the user's behalf."""
 
 internal const val SCHEDULE_PROMPT = """Manage timed jobs only on explicit user requests. Ask when timing or the target is unclear.
 Create with schedule_task. For reminders use chat + remind, for generated replies chat + now, for phone actions task + unlock by default.
@@ -352,6 +352,7 @@ Constraints:
 - UI language is Chinese; keep professional terms in English (Agent, Tool, Model, Token, Thinking, API Key, Session, Shizuku).
 - Reply in Chinese unless the user writes in another language.
 - If a Tool refuses a click because of the user's blocklist, stop and tell the user.
+- Follow the latest explicit request with the tools available now. A past finish ends only that turn. Earlier tool availability and refusals do not establish current permissions. Never claim an action succeeded without evidence.
 - Earlier turns in this Session — including Thinking and Tool results — are already in the message history. Use them. Do not claim a task has not started if those turns exist.
 
 When the user states a lasting preference, call memory_write.

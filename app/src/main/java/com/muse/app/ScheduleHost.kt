@@ -291,7 +291,7 @@ class ScheduleHost(
             if (task) UiSafety.load(graph.blocklist.read())
             val control = if (task) TaskControl(app as MuseApplication, keepScreenOn = job.keepScreenOn) else null
             val owner = currentCoroutineContext().job
-            var status = "已执行"
+            var status = if (task) "失败：模型未调用操作工具" else "已执行"
             try {
                 withContext(Dispatchers.Main.immediate) { control?.start(settings) { owner.cancel() } }
                 graph.agent.run(
@@ -318,7 +318,14 @@ class ScheduleHost(
                             job.log("模型请求或响应失败")
                             status = "失败：${event.message}"
                         }
-                        is AgentEvent.ToolFinished -> if (!event.ok) job.log("工具执行失败")
+                        is AgentEvent.ToolFinished -> if (event.name != "finish") {
+                            if (event.ok) {
+                                status = "已执行"
+                            } else {
+                                job.log("工具执行失败")
+                                status = "失败：工具执行失败"
+                            }
+                        }
                         is AgentEvent.TurnMessage ->
                             graph.sessions.saveMessage(session.id, event.message)
                         else -> Unit
