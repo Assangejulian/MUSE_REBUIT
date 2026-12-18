@@ -13,6 +13,9 @@ internal class TaskControl(
     private val onProgress: (TaskProgress) -> Unit = {},
 ) {
     val paused = MutableStateFlow(false)
+    private val screen = TaskScreen(app)
+    val screenInterrupted get() = screen.interrupted
+    fun requireScreen() = screen.checkReady()
     private val overlay = app.graph.overlay
     private val labels = museToolChoices().associate { it.name to it.label }
     private var status = TaskProgress()
@@ -20,11 +23,19 @@ internal class TaskControl(
     private var entered = false
 
     fun start(settings: MuseSettings, stop: () -> Unit) {
+        screen.start(stop)
         entered = overlay.begin(settings.theme, settings.floatOnTask, ::toggle, stop)
         if (entered) app.taskHost?.enterTaskMode()
     }
 
     fun toggle() {
+        if (paused.value) {
+            try {
+                screen.hold()
+            } catch (_: ScreenUnavailable) {
+                return
+            }
+        } else screen.release()
         paused.value = !paused.value
         status = status.copy(paused = paused.value)
         overlay.setPaused(paused.value)
@@ -48,6 +59,7 @@ internal class TaskControl(
     }
 
     fun finish() {
+        screen.close()
         overlay.end()
         if (entered) app.taskHost?.exitTaskMode()
     }

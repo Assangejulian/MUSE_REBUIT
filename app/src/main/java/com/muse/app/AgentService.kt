@@ -103,16 +103,17 @@ class AgentService : Service() {
             ), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        fun notifyResult(context: Context, id: String, title: String, status: String) {
+        fun notifyResult(context: Context, id: String, title: String, status: String): Boolean {
             if (Build.VERSION.SDK_INT >= 33 &&
                 context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-            ) return
+            ) return false
             val manager = context.getSystemService(NotificationManager::class.java)
-            if (!manager.areNotificationsEnabled()) return
+            if (!manager.areNotificationsEnabled()) return false
             val channel = "muse_schedule_results"
             manager.createNotificationChannel(
                 NotificationChannel(channel, "定时任务结果", NotificationManager.IMPORTANCE_DEFAULT),
             )
+            if (manager.getNotificationChannel(channel)?.importance == NotificationManager.IMPORTANCE_NONE) return false
             val notification = NotificationCompat.Builder(context, channel)
                 .setSmallIcon(R.drawable.ic_stat_muse)
                 .setContentTitle(title)
@@ -122,7 +123,12 @@ class AgentService : Service() {
                 .setContentIntent(openMuse(context))
                 .setAutoCancel(true)
                 .build()
-            manager.notify(id, NOTIFY_ID, notification)
+            return try {
+                manager.notify(id, NOTIFY_ID, notification)
+                true
+            } catch (_: SecurityException) {
+                false
+            }
         }
 
         fun runSchedule(context: Context, id: String) {

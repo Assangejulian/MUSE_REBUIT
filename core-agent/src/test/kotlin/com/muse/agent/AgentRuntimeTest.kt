@@ -74,7 +74,8 @@ class FakePorts : MemoryPort, NotePort, DevicePort, HttpPort, SearchPort, Action
         mode: String,
         `when`: String,
         repeat: String,
-    ): String = "sched:$title"
+        strategy: String,
+    ): String = "sched:$title:$strategy"
     override suspend fun scheduleList(): String = "(empty)"
     override suspend fun scheduleCancel(id: String): String = "cancel:$id"
     override suspend fun waitFor(text: String, pkg: String, minNodes: Int, ms: Int): String = "wait_for"
@@ -111,6 +112,42 @@ class AgentRuntimeTest {
         toolCalls = names.mapIndexed { index, name ->
             ToolCall("id$index", function = ToolFunctionCall(name, """{"op":"append","text":"changed"}"""))
         })
+
+    @Test fun screenGuardChecksEachCallEvenInABatch() = runTest {
+        val llm = ScriptedLlm(mutableListOf({ responseWith("device_status", "memory_write") }))
+        val ports = FakePorts()
+        val runtime = AgentRuntime(llm, ports, ports, ports, ports, ports, ports)
+        var calls = 0
+        val blocked = runCatching {
+            runtime.run(emptyList(), "test", config.copy(beforeTool = {
+                if (++calls == 2) throw kotlinx.coroutines.CancellationException("locked")
+            })).toList()
+        }
+        assertTrue(blocked.exceptionOrNull() is kotlinx.coroutines.CancellationException)
+        assertEquals(2, calls)
+        assertEquals("", ports.memory)
+    }
+
+    @Test fun onlyTheFirstUnstartedRequestCanRetry() = runTest {
+        suspend fun attempts(first: List<LlmEvent>, retry: Boolean = true): Int {
+            var count = 0
+            val llm = object : LlmClient {
+                override fun stream(request: ChatRequest, apiKey: String, baseUrl: String): Flow<LlmEvent> = flow {
+                    if (++count == 1) first.forEach { emit(it) } else emit(LlmEvent.Failed("temporary", 503))
+                }
+            }
+            val ports = FakePorts()
+            AgentRuntime(llm, ports, ports, ports, ports, ports, ports)
+                .run(emptyList(), "test", config.copy(retryOnFailure = retry)).toList()
+            return count
+        }
+        val offline = LlmEvent.Failed("offline", retryable = true)
+        assertEquals(2, attempts(listOf(offline)))
+        assertEquals(1, attempts(listOf(offline), retry = false))
+        assertEquals(1, attempts(listOf(LlmEvent.Failed("invalid", 401))))
+        assertEquals(1, attempts(listOf(LlmEvent.ContentDelta("partial"), offline)))
+        assertEquals(2, attempts(listOf(LlmEvent.Finished(responseWith("memory_write")))))
+    }
 
     @Test
     fun simpleRequestsStayInMuseAndUseOnlyTheNeededTools() {

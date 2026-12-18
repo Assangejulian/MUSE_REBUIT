@@ -21,6 +21,7 @@ import com.muse.agent.parseDumpBounds
 import com.muse.agent.parseScheduleWhen
 import com.muse.agent.scheduleRepeatLabel
 import com.muse.memory.ScheduleEntity
+import com.muse.memory.ScheduleStrategy
 import com.muse.memory.ScheduleRepository
 import com.muse.memory.SettingsStore
 import kotlinx.coroutines.Dispatchers
@@ -344,10 +345,21 @@ class AndroidActions(
         mode: String,
         `when`: String,
         repeat: String,
-    ): String = saveSchedule(null, title, prompt, mode, `when`, repeat)
+        strategy: String,
+    ): String {
+        val policy = when (strategy.lowercase()) {
+            "remind" -> ScheduleStrategy.REMIND
+            "unlock" -> ScheduleStrategy.UNLOCK
+            "now" -> ScheduleStrategy.NOW
+            "" -> defaultStrategy(mode)
+            else -> return "错误：不支持的执行策略。"
+        }
+        return saveSchedule(null, title, prompt, mode, `when`, repeat, ScheduleOptions(policy))
+    }
 
     suspend fun saveSchedule(
         id: String?, title: String, prompt: String, mode: String, time: String, repeat: String,
+        options: ScheduleOptions = ScheduleOptions(defaultStrategy(mode)),
     ): String {
         val store = schedules ?: return "错误：定时存储不可用。"
         val clock = alarms ?: return "错误：闹钟不可用。"
@@ -364,14 +376,17 @@ class AndroidActions(
             id = id ?: newScheduleId(),
             title = name,
             prompt = body,
-            mode = if (mode.equals("task", true)) "task" else "chat",
+            mode = if (mode.equals("task", true) && options.strategy != ScheduleStrategy.REMIND) "task" else "chat",
+            strategy = options.strategy,
+            notifyOnFinish = options.notifyOnFinish,
+            retryOnFailure = options.retryOnFailure,
             repeat = spec.repeat,
             hour = spec.hour,
             minute = spec.minute,
             nextAt = spec.nextAt,
             enabled = true,
             lastRunAt = previous?.lastRunAt ?: 0L,
-            lastStatus = previous?.lastStatus.orEmpty(),
+            lastStatus = previous?.takeUnless { it.waitingForUnlock }?.lastStatus.orEmpty(),
             lastSessionId = previous?.lastSessionId.orEmpty(),
             createdAt = previous?.createdAt ?: System.currentTimeMillis(),
         )
@@ -379,7 +394,7 @@ class AndroidActions(
         else if (!store.replaceIfCurrent(previous, job)) return "错误：任务已变更，请重试。"
         clock.set(job)
         val exact = if (clock.canExact()) "" else " 精确闹钟未授权，可能会晚点响。去系统设置允许 Muse 精确闹钟。"
-        return "已写入定时 ${job.id}「$name」${scheduleRepeatLabel(spec.repeat)} ${formatScheduleInstant(spec.nextAt)}。$exact"
+        return "已写入定时 ${job.id}「$name」${scheduleRepeatLabel(spec.repeat)} ${formatScheduleInstant(spec.nextAt)} · ${job.strategy.label}。$exact"
     }
 
     override suspend fun scheduleList(): String {
@@ -391,7 +406,7 @@ class AndroidActions(
             val kind = scheduleRepeatLabel(job.repeat)
             val next = if (job.nextAt > 0) formatScheduleInstant(job.nextAt) else "-"
             val last = job.lastStatus.ifBlank { "-" }
-            "$flag $kind ${job.id} 「${job.title}」下次 $next 上次：$last"
+            "$flag $kind ${job.id} 「${job.title}」${job.strategy.label} 下次 $next 上次：$last"
         }
     }
 

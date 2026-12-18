@@ -18,7 +18,11 @@ sealed class LlmEvent {
     data class ReasoningDelta(val text: String) : LlmEvent()
     data class ContentDelta(val text: String) : LlmEvent()
     data class Finished(val message: ChatMessage) : LlmEvent()
-    data class Failed(val message: String, val httpCode: Int? = null) : LlmEvent()
+    data class Failed(
+        val message: String,
+        val httpCode: Int? = null,
+        val retryable: Boolean = httpCode in listOf(408, 502, 503, 504),
+    ) : LlmEvent()
 }
 
 interface LlmClient {
@@ -56,7 +60,7 @@ class DeepSeekClient(
             val response = try {
                 call.execute()
             } catch (io: IOException) {
-                emit(LlmEvent.Failed("网络不可用：${io.message ?: "连接失败"}"))
+                emit(LlmEvent.Failed("网络不可用：${io.message ?: "连接失败"}", retryable = true))
                 return@flow
             }
             response.use { resp ->

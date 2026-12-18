@@ -35,6 +35,8 @@ data class AgentConfig(
     val provider: ModelProvider? = null,
     val reviewAmbiguous: Boolean = false,
     val paused: StateFlow<Boolean>? = null,
+    val beforeTool: (() -> Unit)? = null,
+    val retryOnFailure: Boolean = false,
 )
 
 sealed class AgentEvent {
@@ -74,7 +76,8 @@ class AgentRuntime(
             tools.isEmpty() -> "You are Muse. Never request or reveal API keys. Answer in the user's language. This is a conversation. No actions or tools are available."
             "schedule_task" in allowed && config.toolNames != null ->
                 "You are Muse. Only create a scheduled job for an explicit request. Ask if timing or intent is unclear. " +
-                    "Use chat for reminders and written replies, task only when the user asks for tools or device actions. " +
+                    "For a simple reminder choose strategy=remind, mode=chat. For generated replies use mode=chat. " +
+                    "For tools or device actions use mode=task and strategy=unlock unless immediate execution was requested. " +
                     "Describe what to do at execution time without repeating the schedule in the prompt. " +
                     "Only confirm scheduling after the tool succeeds. Reply in the user's language. Never request or reveal API keys."
             config.toolNames != null -> "You are Muse. Use only the available tools when needed. Answer in the user's language. Never request or reveal API keys. Stop if the user's blocklist refuses an action."
@@ -129,13 +132,25 @@ class AgentRuntime(
                 )
                 var failed: LlmEvent.Failed? = null
                 var finished: ChatMessage? = null
-                llm.stream(request, config.apiKey, config.baseUrl).collect { event ->
-                    when (event) {
-                        is LlmEvent.ReasoningDelta -> emit(AgentEvent.ThinkingDelta(event.text))
-                        is LlmEvent.ContentDelta -> emit(AgentEvent.ContentDelta(event.text))
-                        is LlmEvent.Failed -> failed = event
-                        is LlmEvent.Finished -> finished = event.message
+                var streamed = false
+                suspend fun requestTurn() {
+                    llm.stream(request, config.apiKey, config.baseUrl).collect { event ->
+                        if (event !is LlmEvent.Failed) streamed = true
+                        when (event) {
+                            is LlmEvent.ReasoningDelta -> emit(AgentEvent.ThinkingDelta(event.text))
+                            is LlmEvent.ContentDelta -> emit(AgentEvent.ContentDelta(event.text))
+                            is LlmEvent.Failed -> failed = event
+                            is LlmEvent.Finished -> finished = event.message
+                        }
                     }
+                }
+                requestTurn()
+                // Never replay device actions or retry a partially streamed answer.
+                if (config.retryOnFailure && round == 0 && !streamed && failed?.retryable == true) {
+                    kotlinx.coroutines.delay(2_000)
+                    config.paused?.first { !it }
+                    failed = null
+                    requestTurn()
                 }
                 failed?.let {
                     fail(it.message)
@@ -180,6 +195,7 @@ class AgentRuntime(
                     val result = if (count >= 3) {
                         "同一个 Tool 用相同参数调用了 3 次。请停止重复，换策略或直接回答用户。"
                     } else {
+                        config.beforeTool?.invoke()
                         execute(call)
                     }
                     val clipped = clip(result)
@@ -271,6 +287,7 @@ class AgentRuntime(
                         mode = args.string("mode").ifBlank { "chat" },
                         `when` = args.string("when"),
                         repeat = args.string("repeat").ifBlank { "once" },
+                        strategy = args.string("strategy"),
                     )
                     "schedule_list" -> actions.scheduleList()
                     "schedule_cancel" -> {

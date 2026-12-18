@@ -10,10 +10,14 @@ import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import com.muse.agent.ChatMode
 import com.muse.app.ui.ChatScreen
 import com.muse.app.ui.ScheduleScreen
@@ -58,6 +62,31 @@ class MuseUiTest {
         compose.activityRule.scenario.onActivity { draw(name, it.window.decorView) }
     }
 
+    @Test fun newDeviceTasksDefaultToUnlockAndRemindersHideModelControls() {
+        var saved: ScheduleOptions? = null
+        compose.setContent {
+            MuseTheme(mode = MuseThemeMode.ClaudeLight) {
+                ScheduleScreen(emptyList(), true, {}, {}, onSave = { _, _, _, _, _, _, options ->
+                    saved = options
+                    "OK"
+                }, onOpenResult = {}, onToggle = { _, _ -> }, onDelete = {})
+            }
+        }
+        compose.onNodeWithText("新建").performClick()
+        compose.onNodeWithText("到点立即执行").assertIsSelected()
+        compose.onNodeWithText("操作手机").performClick()
+        compose.onNodeWithText("解锁后执行").assertIsSelected()
+        compose.onAllNodes(hasSetTextAction())[1].performTextInput("打开相机")
+        capture("schedule-unlock")
+        compose.onNodeWithText("到点立即执行").performScrollTo().performClick()
+        compose.onNodeWithText("到点时若已锁屏，本次将跳过。").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("仅提醒").performScrollTo().performClick()
+        compose.onNodeWithText("操作手机").assertDoesNotExist()
+        compose.onNodeWithText("保存").performClick()
+        compose.waitForIdle()
+        assertEquals(com.muse.memory.ScheduleStrategy.REMIND, saved?.strategy)
+    }
+
     @Test fun scheduledTasksCanBeEditedAndResultsOpened() {
         val sample = ScheduleEntity("abc", "早间简报", "列出今天的三个重点", "chat", "weekdays",
             8, 30, 1800000000000, true, 1797553800000, "已执行", "thread1", 1797553800000)
@@ -70,8 +99,8 @@ class MuseUiTest {
                 ScheduleScreen(
                     listOf(sample, sample.copy(id = "def", title = "打开相机", mode = "task",
                         repeat = "daily", hour = 17, enabled = false, lastRunAt = 0, lastStatus = "", lastSessionId = "")),
-                    true, {}, {}, onSave = { id, _, _, mode, time, repeat ->
-                        saved = "$id $mode $time $repeat"
+                    true, {}, {}, onSave = { id, _, _, mode, time, repeat, options ->
+                        saved = "$id $mode $time $repeat ${options.strategy}"
                         "OK"
                     }, onOpenResult = { opened = it }, onToggle = { _, _ -> }, onDelete = { deleted = it },
                 )
@@ -84,16 +113,17 @@ class MuseUiTest {
         compose.onNodeWithText("早间简报").performClick()
         compose.onNodeWithText("编辑定时任务").assertIsDisplayed()
         compose.runOnIdle { theme.value = MuseThemeMode.ClaudeDark }
+        compose.onNodeWithText("解锁后执行").performClick()
         capture("schedule-editor")
         compose.onNodeWithText("每天").performClick()
         compose.onNodeWithText("保存").performClick()
         compose.waitForIdle()
-        assertEquals("abc chat 08:30 daily", saved)
+        assertEquals("abc chat 08:30 daily UNLOCK", saved)
         compose.onNodeWithText("新建").performClick()
         compose.onNodeWithText("一次").assertIsDisplayed()
         compose.onNodeWithContentDescription("返回").performClick()
         compose.onNodeWithText("早间简报").performClick()
-        compose.onNodeWithText("删除任务").performClick()
+        compose.onNodeWithText("删除任务").performScrollTo().performClick()
         assertEquals("", deleted)
         compose.onNodeWithText("删除").performClick()
         compose.waitForIdle()

@@ -132,7 +132,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     suspend fun saveSchedule(
         id: String?, title: String, prompt: String, mode: String, time: String, repeat: String,
-    ): String = graph.actions.saveSchedule(id, title, prompt, mode, time, repeat)
+        options: ScheduleOptions,
+    ): String = graph.actions.saveSchedule(id, title, prompt, mode, time, repeat, options)
 
     fun setScheduleEnabled(id: String, enabled: Boolean) {
         viewModelScope.launch {
@@ -141,7 +142,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 nextAfterRun(job.repeat, job.hour, job.minute) ?: job.nextAt
             } else job.nextAt
             if (enabled && time <= System.currentTimeMillis()) return@launch
-            val next = job.copy(enabled = enabled, nextAt = time)
+            val next = job.copy(enabled = enabled, nextAt = time, waitingForUnlock = false,
+                lastStatus = if (job.waitingForUnlock) "已暂停" else job.lastStatus)
             if (graph.schedules.replaceIfCurrent(job, next)) graph.alarms.set(next)
         }
     }
@@ -380,6 +382,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         provider = settings.resolvedProvider(),
                         reviewAmbiguous = plan.mode == ChatMode.AUTO,
                         paused = task?.paused,
+                        beforeTool = task?.let { it::requireScreen },
                     ),
                 ).collect { event ->
                     task?.accept(event)
@@ -423,7 +426,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             } catch (cancel: CancellationException) {
                 patchAssistant(assistantId) { message ->
                     message.copy(
-                        content = message.content.ifBlank { "已停止。" },
+                        content = if (task?.screenInterrupted == true) "屏幕已关闭或锁定，已停止操作。" else message.content.ifBlank { "已停止。" },
                         tools = message.tools.map { if (it.done) it else it.copy(done = true, ok = false, result = "已停止。") },
                     )
                 }

@@ -19,13 +19,19 @@ class ScheduleAlarms(context: Context) {
     fun canExact(): Boolean =
         if (Build.VERSION.SDK_INT >= 31) am.canScheduleExactAlarms() else true
 
-    fun set(job: ScheduleEntity) {
+    fun set(job: ScheduleEntity, retryAt: Long? = null) {
         if (!job.enabled || job.nextAt <= 0L) {
             cancel(job.id)
             return
         }
         val pi = pending(job.id)
-        val at = job.nextAt.coerceAtLeast(System.currentTimeMillis() + 3_000)
+        val now = System.currentTimeMillis()
+        if (job.waitingForUnlock && !app.screenReady() && now - job.nextAt <= ScheduleHost.GRACE_MS) {
+            // Non-waking fallback if the process is gone when the user returns.
+            am.set(AlarmManager.RTC, minOf(now + 5 * 60_000, job.nextAt + ScheduleHost.GRACE_MS + 1), pi)
+            return
+        }
+        val at = (retryAt ?: job.nextAt).coerceAtLeast(now + 3_000)
         if (Build.VERSION.SDK_INT >= 31 && !am.canScheduleExactAlarms()) {
             am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi)
         } else {
@@ -74,7 +80,9 @@ class ScheduleReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != ScheduleAlarms.ACTION_FIRE) return
         val id = intent.getStringExtra(ScheduleAlarms.EXTRA_ID) ?: return
-        AgentService.runSchedule(context, id)
+        val app = context.applicationContext as? MuseApplication ?: return
+        val pending = goAsync()
+        app.graph.scheduleHost.receiveAlarm(id).invokeOnCompletion { pending.finish() }
     }
 }
 

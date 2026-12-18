@@ -180,6 +180,10 @@ fun museToolDefinitions(): List<ToolDefinition> = listOf(
             put("when", buildProps().let {
                 buildJsonObject { put("type", "string"); put("description", "08:00, today 14:32, 2026-08-15 14:32, or 30分钟后") }
             })
+            put("strategy", buildEnumProp(
+                "remind = local notification only. unlock = wait for an interactive unlocked phone, default for device tasks. now = run at the scheduled time, skip locked device actions.",
+                listOf("remind", "unlock", "now"),
+            ))
             put("repeat", buildEnumProp("once, daily or Monday to Friday", listOf("once", "daily", "weekdays")))
         },
         required = listOf("title", "prompt", "mode", "when"),
@@ -319,7 +323,7 @@ Device control:
 6. tap/swipe/ui_dump only if snapshot has no useful nodes (custom-drawn UI).
 7. ocr_screen when the tree is empty, custom-drawn, or you need to double-check visible text. It returns text plus tap centers. Prefer ui_snapshot first — OCR is slower. Use OCR to assist judgment, not as the default look.
 8. float_window: on = panel, ball = bubble, off = hide. User can also tap the ball to open, long-press to pause or resume. It hides during gestures and screen captures.
-9. Timed jobs: if the user asks to do something every day / at a clock, call schedule_task. For pages that show a changing claim time, write a daily job whose prompt says: do it now if possible; otherwise read the clock and schedule_task once at that exact today HH:mm.
+9. Timed jobs: if the user asks to do something every day / at a clock, call schedule_task. Use strategy=remind for notification-only reminders and strategy=unlock for device tasks unless the user requests immediate execution. For pages that show a changing claim time, write a daily job whose prompt says: do it now if possible; otherwise read the clock and schedule_task once at that exact today HH:mm.
 Use schedule_list / schedule_cancel to inspect or drop jobs.
 Use note_save when the user asks to keep a note.
 Call finish when a multi-step task is complete.

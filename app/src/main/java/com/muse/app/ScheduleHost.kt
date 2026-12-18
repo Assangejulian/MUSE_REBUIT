@@ -8,6 +8,8 @@ import com.muse.agent.formatScheduleInstant
 import com.muse.agent.nextAfterRun
 import com.muse.llm.ChatMessage
 import com.muse.memory.ScheduleEntity
+import com.muse.memory.ScheduleStrategy
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
@@ -20,6 +22,22 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import java.util.UUID
 
+data class ScheduleOptions(
+    val strategy: ScheduleStrategy,
+    val notifyOnFinish: Boolean = true,
+    val retryOnFailure: Boolean = false,
+)
+
+internal fun defaultStrategy(mode: String) =
+    if (mode.equals("task", true)) ScheduleStrategy.UNLOCK else ScheduleStrategy.NOW
+
+internal val ScheduleStrategy.label: String
+    get() = when (this) {
+        ScheduleStrategy.REMIND -> "仅提醒"
+        ScheduleStrategy.UNLOCK -> "解锁后执行"
+        ScheduleStrategy.NOW -> "到点立即执行"
+    }
+
 class ScheduleHost(
     private val app: Application,
     private val graph: AppGraph,
@@ -27,9 +45,29 @@ class ScheduleHost(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     val mutex = Mutex()
 
+    private val inFlight = ConcurrentHashMap.newKeySet<String>()
+
+    // A broadcast only updates the local queue or posts a reminder.
+    // Model work is handed to a service and rechecks the schedule on arrival.
+    fun receiveAlarm(id: String) = scope.launch {
+        runJob(id, dispatchOnly = true)
+    }
+
     fun fire(id: String, done: () -> Unit = {}) = scope.launch {
-        runJob(id)
+        if (!inFlight.add(id)) return@launch
+        try {
+            runJob(id)
+        } finally {
+            inFlight.remove(id)
+        }
     }.also { it.invokeOnCompletion { done() } }
+
+    fun onUnlock() = scope.launch {
+        if (!app.screenReady()) return@launch
+        graph.schedules.listEnabled().filter { it.waitingForUnlock }.forEach { job ->
+            if (graph.schedules.get(job.id) == job) graph.alarms.set(job)
+        }
+    }
 
     private suspend fun replace(old: ScheduleEntity, new: ScheduleEntity): Boolean {
         if (!graph.schedules.replaceIfCurrent(old, new)) return false
@@ -50,25 +88,29 @@ class ScheduleHost(
                 graph.alarms.cancel(job.id)
                 return@forEach
             }
-            if (clockChanged && job.repeat != "once") {
+            if (clockChanged && job.repeat != "once" && !job.waitingForUnlock) {
                 val next = nextAfterRun(job.repeat, job.hour, job.minute)
                 if (next != null) replace(job, job.copy(nextAt = next))
             } else if (job.nextAt in 1 until now - GRACE_MS) {
-                val next = nextAfterRun(job.repeat, job.hour, job.minute)
-                val stamp = System.currentTimeMillis()
-                val updated = if (next == null) {
-                    job.copy(enabled = false, lastRunAt = stamp, lastStatus = "错过（$GRACE_LABEL 内未执行）", lastSessionId = "")
-                } else {
-                    job.copy(nextAt = next, lastRunAt = stamp, lastStatus = "错过，已改到 ${formatScheduleInstant(next)}", lastSessionId = "")
-                }
-                replace(job, updated)
+                expire(job, now)
             } else {
                 graph.alarms.set(job)
             }
         }
     }
 
-    private suspend fun runJob(id: String) {
+    private fun after(job: ScheduleEntity, now: Long, status: String): ScheduleEntity {
+        val next = nextAfterRun(job.repeat, job.hour, job.minute)
+        return job.copy(enabled = next != null, nextAt = next ?: job.nextAt, waitingForUnlock = false,
+            lastRunAt = now, lastStatus = status, lastSessionId = "")
+    }
+
+    private suspend fun expire(job: ScheduleEntity, now: Long) {
+        val status = if (job.waitingForUnlock) "等待解锁超时，已跳过" else "错过（超过 90 分钟）"
+        replace(job, after(job, now, status))
+    }
+
+    private suspend fun runJob(id: String, dispatchOnly: Boolean = false) {
         val job = graph.schedules.get(id) ?: return
         if (!job.enabled) return
         val now = System.currentTimeMillis()
@@ -77,26 +119,48 @@ class ScheduleHost(
             return
         }
         if (now - job.nextAt > GRACE_MS) {
-            val next = nextAfterRun(job.repeat, job.hour, job.minute)
-            val stamp = System.currentTimeMillis()
-            val updated = if (next == null) {
-                job.copy(enabled = false, lastRunAt = stamp, lastStatus = "错过（太晚）", lastSessionId = "")
-            } else {
-                job.copy(nextAt = next, lastRunAt = stamp, lastStatus = "错过，已改到 ${formatScheduleInstant(next)}", lastSessionId = "")
+            expire(job, now)
+            return
+        }
+        if (job.strategy == ScheduleStrategy.REMIND) {
+            // No model, device controls, or task mutex are needed for local reminders.
+            val sent = after(job, now, "已提醒")
+            if (!replace(job, sent)) return
+            if (!AgentService.notifyResult(app, job.id, job.title, job.prompt)) {
+                graph.schedules.replaceIfCurrent(sent, sent.copy(lastStatus = "未开启通知，提醒未送达"))
             }
-            replace(job, updated)
+            return
+        }
+        if (!app.screenReady()) {
+            if (job.strategy == ScheduleStrategy.UNLOCK) {
+                if (job.waitingForUnlock) {
+                    graph.alarms.set(job)
+                } else {
+                    replace(job, job.copy(waitingForUnlock = true, lastStatus = "等待解锁",
+                        lastSessionId = "", lastRunAt = now))
+                }
+                return
+            }
+            if (job.mode == "task") {
+                val skipped = after(job, now, "屏幕关闭或锁定，已跳过")
+                if (replace(job, skipped) && job.notifyOnFinish) {
+                    AgentService.notifyResult(app, job.id, job.title, skipped.lastStatus)
+                }
+                return
+            }
+        }
+        if (dispatchOnly) {
+            AgentService.runSchedule(app, id)
             return
         }
         if (!mutex.tryLock()) {
-            val deferred = job.copy(nextAt = now + 3 * 60_000, lastStatus = "有任务在跑，顺延 3 分钟", lastSessionId = "", lastRunAt = now)
-            replace(job, deferred)
+            val deferred = job.copy(waitingForUnlock = false, lastStatus = "有任务在跑，顺延 3 分钟",
+                lastSessionId = "", lastRunAt = now)
+            if (graph.schedules.replaceIfCurrent(job, deferred)) graph.alarms.set(deferred, now + 3 * 60_000)
             return
         }
-        // Claim this occurrence before invoking the model. Duplicate broadcasts
-        // will see a disabled one-shot or the next occurrence.
-        val next = nextAfterRun(job.repeat, job.hour, job.minute)
-        val claimed = job.copy(enabled = next != null, nextAt = next ?: job.nextAt,
-            lastRunAt = now, lastStatus = "执行中", lastSessionId = "")
+        // Claim this occurrence before invoking the model.
+        val claimed = after(job, now, "执行中")
         try {
             if (!replace(job, claimed)) return
             val settings = graph.settings.current()
@@ -135,6 +199,8 @@ class ScheduleHost(
                         toolNames = if (task) null else emptyList(),
                         healthText = if (task) graph.actions.deviceHealth() else null,
                         paused = control?.paused,
+                        beforeTool = control?.let { it::requireScreen },
+                        retryOnFailure = job.retryOnFailure,
                         provider = settings.resolvedProvider(),
                     ),
                 ).collect { event ->
@@ -150,7 +216,8 @@ class ScheduleHost(
             } catch (cancel: CancellationException) {
                 withContext(NonCancellable) {
                     graph.sessions.closeInterruptedTurn(session.id)
-                    finish(claimed, "已停止", session.id)
+                    val stopped = if (control?.screenInterrupted == true) "屏幕关闭或锁定，已停止" else "已停止"
+                    finish(claimed, stopped, session.id)
                 }
                 throw cancel
             } finally {
@@ -171,18 +238,13 @@ class ScheduleHost(
         val saved = graph.schedules.replaceIfCurrent(current, current.copy(
             lastRunAt = System.currentTimeMillis(), lastStatus = status, lastSessionId = sessionId,
         ))
-        if (saved) {
-            try {
-                AgentService.notifyResult(app, claimed.id, claimed.title, status)
-            } catch (_: SecurityException) {
-                // Permission was revoked while posting. The result remains in the task list.
-            }
+        if (saved && claimed.notifyOnFinish) {
+            AgentService.notifyResult(app, claimed.id, claimed.title, status)
         }
     }
 
     companion object {
-        private const val GRACE_MS = 90 * 60 * 1000L
-        private const val GRACE_LABEL = "90 分钟"
+        internal const val GRACE_MS = 90 * 60 * 1000L
     }
 }
 

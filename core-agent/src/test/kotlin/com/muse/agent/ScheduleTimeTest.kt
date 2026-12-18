@@ -87,7 +87,7 @@ class ScheduleTimeTest {
     }
 
     @Test fun autoModeSchedulesWithoutImmediateDeviceActions() {
-        listOf("每天08:00打开相机", "工作日早上八点提醒我喝水", "10分钟后提醒我喝水", "明天8点半打开相机").forEach {
+        listOf("中午12点帮我打开相机", "每天08:00打开相机", "工作日早上八点提醒我喝水", "10分钟后提醒我喝水", "明天8点半打开相机").forEach {
             val plan = planMessage(it)
             assertEquals(ChatMode.TASK, plan.mode)
             assertEquals(listOf("schedule_task", "schedule_list", "device_status"), plan.tools)

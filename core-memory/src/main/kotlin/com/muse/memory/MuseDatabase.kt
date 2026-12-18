@@ -1,6 +1,7 @@
 package com.muse.memory
 
 import android.content.Context
+import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Entity
@@ -45,6 +46,8 @@ data class NoteEntity(
     val createdAt: Long,
 )
 
+enum class ScheduleStrategy { REMIND, UNLOCK, NOW }
+
 @Entity(tableName = "schedules")
 data class ScheduleEntity(
     @PrimaryKey val id: String,
@@ -60,6 +63,11 @@ data class ScheduleEntity(
     val lastStatus: String,
     val lastSessionId: String = "",
     val createdAt: Long,
+    @ColumnInfo(defaultValue = "'NOW'")
+    val strategy: ScheduleStrategy = if (mode == "task") ScheduleStrategy.UNLOCK else ScheduleStrategy.NOW,
+    @ColumnInfo(defaultValue = "0") val waitingForUnlock: Boolean = false,
+    @ColumnInfo(defaultValue = "1") val notifyOnFinish: Boolean = true,
+    @ColumnInfo(defaultValue = "0") val retryOnFailure: Boolean = false,
 )
 
 @Dao
@@ -136,7 +144,7 @@ interface ScheduleDao {
 
 @Database(
     entities = [SessionEntity::class, MessageEntity::class, NoteEntity::class, ScheduleEntity::class],
-    version = 4,
+    version = 5,
     exportSchema = false,
 )
 abstract class MuseDatabase : RoomDatabase() {
@@ -182,9 +190,19 @@ abstract class MuseDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE schedules ADD COLUMN strategy TEXT NOT NULL DEFAULT 'NOW'")
+                db.execSQL("UPDATE schedules SET strategy = 'UNLOCK' WHERE mode = 'task'")
+                db.execSQL("ALTER TABLE schedules ADD COLUMN waitingForUnlock INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE schedules ADD COLUMN notifyOnFinish INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE schedules ADD COLUMN retryOnFailure INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         fun create(context: Context): MuseDatabase =
             Room.databaseBuilder(context, MuseDatabase::class.java, "muse.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                 .build()
     }
 }

@@ -197,6 +197,7 @@ class MainActivity : ComponentActivity(), TaskHost {
 
     override fun onResume() {
         super.onResume()
+        (application as MuseApplication).graph.scheduleHost.onUnlock()
         viewModel.refreshShizuku()
         viewModel.refreshExactAlarm()
     }

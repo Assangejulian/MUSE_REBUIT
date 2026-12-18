@@ -2,6 +2,13 @@ package com.muse.app
 
 import android.app.AlarmManager
 import android.app.Application
+import android.app.KeyguardManager
+import android.app.NotificationManager
+import android.os.Looper
+import android.os.PowerManager
+import com.muse.memory.MuseDatabase
+import com.muse.memory.ScheduleStrategy
+import org.robolectric.shadows.ShadowPowerManager
 import android.content.Context
 import android.content.Intent
 import com.muse.memory.ScheduleEntity
@@ -28,6 +35,190 @@ class ScheduleHostTest {
 
     @org.junit.After fun closeDatabase() {
         graph.db.close()
+    }
+
+    private val power = shadowOf(app.getSystemService(PowerManager::class.java))
+    private val keyguard = shadowOf(app.getSystemService(KeyguardManager::class.java))
+
+    @Suppress("DEPRECATION")
+    private fun setScreen(interactive: Boolean, locked: Boolean) {
+        power.setIsInteractive(interactive)
+        keyguard.setKeyguardLocked(locked)
+        keyguard.setIsDeviceLocked(locked)
+    }
+
+    @Test fun upgradePreservesSchedulesWithSafeDefaults() = runBlocking {
+        graph.schedules.upsert(job)
+        graph.db.close()
+        app.openOrCreateDatabase("muse.db", Context.MODE_PRIVATE, null).use { db ->
+            db.execSQL("DROP TABLE schedules")
+            db.execSQL("""CREATE TABLE schedules (
+                id TEXT PRIMARY KEY NOT NULL, title TEXT NOT NULL, prompt TEXT NOT NULL,
+                mode TEXT NOT NULL, `repeat` TEXT NOT NULL, hour INTEGER NOT NULL, minute INTEGER NOT NULL,
+                nextAt INTEGER NOT NULL, enabled INTEGER NOT NULL, lastRunAt INTEGER NOT NULL,
+                lastStatus TEXT NOT NULL, lastSessionId TEXT NOT NULL, createdAt INTEGER NOT NULL
+            )""")
+            listOf("task", "chat").forEach { mode ->
+                db.execSQL("INSERT INTO schedules VALUES (?, 'title', 'body', ?, 'daily', 8, 0, 1234, 1, 0, '', 'history', 42)",
+                    arrayOf(mode, mode))
+            }
+            db.version = 4
+        }
+        val upgraded = MuseDatabase.create(app)
+        try {
+            val jobs = upgraded.schedules().list().associateBy { it.id }
+            assertEquals(2, jobs.size)
+            assertEquals(ScheduleStrategy.UNLOCK, jobs.getValue("task").strategy)
+            assertEquals(ScheduleStrategy.NOW, jobs.getValue("chat").strategy)
+            jobs.values.forEach {
+                assertTrue(it.enabled && it.notifyOnFinish && !it.waitingForUnlock && !it.retryOnFailure)
+                assertEquals("history", it.lastSessionId)
+            }
+        } finally {
+            upgraded.close()
+        }
+    }
+
+    @Test fun pendingUnlockIsRecoveredFromDiskAfterProcessLoss() = runBlocking {
+        val pending = job.copy(strategy = ScheduleStrategy.UNLOCK, waitingForUnlock = true, lastStatus = "等待解锁")
+        setScreen(false, true)
+        graph.schedules.upsert(pending)
+        graph.db.close()
+        val restarted = AppGraph(app)
+        try {
+            restarted.scheduleHost.resync()
+            assertEquals(pending, restarted.schedules.get(job.id))
+            val alarm = alarms.scheduledAlarms.single()
+            assertTrue(alarm.triggerAtMs > now && alarm.triggerAtMs <= now + 6 * 60_000)
+            setScreen(true, false)
+            restarted.scheduleHost.fire(job.id).join()
+            val done = restarted.schedules.get(job.id)!!
+            assertFalse(done.waitingForUnlock || done.enabled)
+            assertEquals("没有 API Key", done.lastStatus)
+        } finally {
+            restarted.db.close()
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    @Test fun lockedTaskSurvivesResyncAndOnlyRunsAfterUnlock() = runBlocking {
+        val host = graph.scheduleHost
+        val store = graph.schedules
+        val pending = job.copy(mode = "task", strategy = ScheduleStrategy.UNLOCK)
+        setScreen(false, true)
+        store.upsert(pending)
+        host.fire(job.id).join()
+        val waiting = store.get(job.id)!!
+        assertTrue(waiting.enabled && waiting.waitingForUnlock)
+        assertEquals(job.nextAt, waiting.nextAt)
+        assertEquals(AlarmManager.RTC, alarms.scheduledAlarms.single().type)
+        setScreen(true, true)
+        host.resync()
+        host.onUnlock().join()
+        host.fire(job.id).join()
+        assertEquals(waiting, store.get(job.id))
+        setScreen(true, false)
+        host.onUnlock().join()
+        host.onUnlock().join()
+        assertEquals(AlarmManager.RTC_WAKEUP, alarms.scheduledAlarms.single().type)
+        host.fire(job.id).join()
+        val claimed = store.get(job.id)!!
+        assertFalse(claimed.enabled || claimed.waitingForUnlock)
+        assertEquals("没有 API Key", claimed.lastStatus)
+        host.fire(job.id).join()
+        assertEquals(claimed, store.get(job.id))
+    }
+
+    @Test fun unlockingCannotReviveDeletedOrExpiredTasks() = runBlocking {
+        val host = graph.scheduleHost
+        val store = graph.schedules
+        val waiting = job.copy(strategy = ScheduleStrategy.UNLOCK, waitingForUnlock = true)
+        store.upsert(waiting)
+        graph.actions.scheduleCancel(waiting.id)
+        setScreen(true, false)
+        host.onUnlock().join()
+        host.fire(job.id).join()
+        assertTrue(store.list().isEmpty())
+        store.upsert(waiting.copy(repeat = "daily", nextAt = now - 91 * 60_000))
+        host.fire(job.id).join()
+        val next = store.get(job.id)!!
+        assertTrue(next.enabled && next.nextAt > now && !next.waitingForUnlock)
+        assertTrue(next.lastStatus.contains("超时"))
+    }
+
+    @Test fun immediateSkipsLockedDeviceButChatCanRunWithoutScreen() = runBlocking {
+        setScreen(false, false)
+        val host = graph.scheduleHost
+        val store = graph.schedules
+        store.upsert(job.copy(mode = "task", strategy = ScheduleStrategy.NOW))
+        host.fire(job.id).join()
+        assertTrue(store.get(job.id)!!.lastStatus.contains("跳过"))
+        assertFalse(store.get(job.id)!!.enabled)
+        store.upsert(job.copy(mode = "chat", strategy = ScheduleStrategy.NOW))
+        host.fire(job.id).join()
+        assertEquals("没有 API Key", store.get(job.id)!!.lastStatus)
+    }
+
+    @Test fun localReminderNeedsNeitherModelNorUnlockedScreenNorIdleAgent() = runBlocking {
+        setScreen(false, true)
+        val manager = shadowOf(app.getSystemService(NotificationManager::class.java))
+        shadowOf(app).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        manager.setNotificationsEnabled(true)
+        val host = graph.scheduleHost
+        host.mutex.lock()
+        try {
+            graph.schedules.upsert(job.copy(strategy = ScheduleStrategy.REMIND))
+            host.receiveAlarm(job.id).join()
+            host.receiveAlarm(job.id).join()
+            assertEquals(null, shadowOf(app).nextStartedService)
+            assertEquals("已提醒", graph.schedules.get(job.id)!!.lastStatus)
+            assertEquals(job.prompt, manager.allNotifications.single().extras.getString(android.app.Notification.EXTRA_TEXT))
+            manager.setNotificationsEnabled(false)
+            graph.schedules.upsert(job.copy(strategy = ScheduleStrategy.REMIND))
+            host.fire(job.id).join()
+            assertTrue(graph.schedules.get(job.id)!!.lastStatus.contains("未送达"))
+        } finally {
+            host.mutex.unlock()
+        }
+    }
+
+    @Test fun modelAndEditorPersistTheChosenStrategy() = runBlocking {
+        graph.actions.scheduleCreate("提醒", "喝水", "task", "08:00", "daily", "remind")
+        val reminder = graph.schedules.list().single()
+        assertEquals(ScheduleStrategy.REMIND, reminder.strategy)
+        assertEquals("chat", reminder.mode)
+        graph.actions.saveSchedule(reminder.id, "打开相机", "打开相机", "task", "08:30", "daily",
+            ScheduleOptions(ScheduleStrategy.UNLOCK, notifyOnFinish = false, retryOnFailure = true))
+        val edited = graph.schedules.list().single()
+        assertEquals(ScheduleStrategy.UNLOCK, edited.strategy)
+        assertTrue(edited.retryOnFailure && !edited.notifyOnFinish)
+    }
+
+    @Suppress("DEPRECATION")
+    @Test fun taskReleasesItsScreenLockOnPauseStopAndPowerButton() {
+        setScreen(true, false)
+        power.setIsWakeLockLevelSupported(PowerManager.SCREEN_DIM_WAKE_LOCK, true)
+        val screen = TaskScreen(app)
+        var stopped = false
+        screen.start { stopped = true }
+        val first = ShadowPowerManager.getLatestWakeLock()
+        assertTrue(first.isHeld)
+        screen.release()
+        assertFalse(first.isHeld)
+        screen.hold()
+        val second = ShadowPowerManager.getLatestWakeLock()
+        assertTrue(second.isHeld)
+        app.sendBroadcast(Intent(Intent.ACTION_SCREEN_OFF))
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(stopped && screen.interrupted)
+        assertFalse(second.isHeld)
+        assertTrue(runCatching { screen.checkReady() }.exceptionOrNull() is ScreenUnavailable)
+        screen.close()
+        val next = TaskScreen(app)
+        next.start {}
+        val last = ShadowPowerManager.getLatestWakeLock()
+        next.close()
+        assertFalse(last.isHeld)
     }
 
     @Test fun deletedResultsCannotOpenAnUnrelatedSession() = runBlocking {
@@ -87,7 +278,8 @@ class ScheduleHostTest {
         try {
             host.fire(job.id).join()
             val postponed = store.get(job.id)!!
-            assertTrue(postponed.enabled && postponed.nextAt >= now + 180000)
+            assertTrue(postponed.enabled && postponed.nextAt == job.nextAt)
+            assertTrue(alarms.scheduledAlarms.single().triggerAtMs >= now + 180000)
             assertTrue(postponed.lastStatus.contains("顺延"))
         } finally {
             host.mutex.unlock()
@@ -102,8 +294,15 @@ class ScheduleHostTest {
         assertFalse(restored.enabled)
     }
 
-    @Test fun alarmReceiverStartsTheScheduleService() {
-        ScheduleReceiver().onReceive(app, Intent(ScheduleAlarms.ACTION_FIRE).putExtra(ScheduleAlarms.EXTRA_ID, job.id))
+    @Test fun onlyRunnableModelJobsStartTheScheduleService() = runBlocking {
+        val host = graph.scheduleHost
+        setScreen(false, true)
+        graph.schedules.upsert(job.copy(strategy = ScheduleStrategy.UNLOCK))
+        host.receiveAlarm(job.id).join()
+        assertTrue(graph.schedules.get(job.id)!!.waitingForUnlock)
+        assertEquals(null, shadowOf(app).nextStartedService)
+        setScreen(true, false)
+        host.receiveAlarm(job.id).join()
         val intent = shadowOf(app).nextStartedService
         assertEquals(AgentService::class.java.name, intent.component!!.className)
         assertEquals(job.id, intent.getStringExtra(ScheduleAlarms.EXTRA_ID))

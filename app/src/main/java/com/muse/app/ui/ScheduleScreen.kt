@@ -16,6 +16,10 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -38,6 +42,10 @@ import com.muse.agent.scheduleRepeatLabel
 import com.muse.design.LocalMuseStyle
 import com.muse.design.LocalPalette
 import com.muse.memory.ScheduleEntity
+import com.muse.memory.ScheduleStrategy
+import com.muse.app.ScheduleOptions
+import com.muse.app.defaultStrategy
+import com.muse.app.label
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -48,7 +56,7 @@ import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
-private typealias SaveSchedule = suspend (String?, String, String, String, String, String) -> String
+private typealias SaveSchedule = suspend (String?, String, String, String, String, String, ScheduleOptions) -> String
 private val clockFormat = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -108,7 +116,7 @@ fun ScheduleScreen(
 }
 
 @Composable
-private fun NotificationPermission() {
+private fun NotificationPermission(showLabel: Boolean = false) {
     val context = LocalContext.current
     val manager = remember { context.getSystemService(NotificationManager::class.java) }
     var disabled by remember { mutableStateOf(!manager.areNotificationsEnabled()) }
@@ -118,7 +126,7 @@ private fun NotificationPermission() {
     var requested by rememberSaveable { mutableStateOf(false) }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { disabled = !it }
     if (disabled) {
-        IconButton(onClick = {
+        val enable: () -> Unit = {
             if (Build.VERSION.SDK_INT >= 33 && !requested) {
                 requested = true
                 permission.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -126,7 +134,9 @@ private fun NotificationPermission() {
                 settings.launch(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
                     .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
             }
-        }) {
+        }
+        if (showLabel) TextButton(onClick = enable) { Text("通知未开启，点此允许提醒") }
+        else IconButton(onClick = enable) {
             Icon(Icons.Outlined.NotificationsOff, "开启任务通知", tint = LocalPalette.current.subtext0)
         }
     }
@@ -148,7 +158,11 @@ private fun ScheduleCard(
     val clock = if (job.repeat == "once") next.toLocalTime() else LocalTime.of(job.hour, job.minute)
     val label = if (job.repeat == "once") next.format(DateTimeFormatter.ofPattern("M月d日"))
         else scheduleRepeatLabel(job.repeat)
-    val mode = if (job.mode == "chat") "对话" else "操作手机"
+    val mode = when {
+        job.strategy == ScheduleStrategy.REMIND -> "仅提醒"
+        job.mode == "chat" -> "对话"
+        else -> "操作手机"
+    }
     Surface(
         onClick = onEdit, shape = RoundedCornerShape(20.dp), color = palette.base,
         modifier = Modifier.fillMaxWidth(),
@@ -167,6 +181,12 @@ private fun ScheduleCard(
                     modifier = Modifier.semantics { contentDescription = "启用${job.title}" })
             }
             Text(job.title, color = palette.text, fontSize = 17.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (job.strategy == ScheduleStrategy.REMIND && job.prompt != job.title) {
+                Text(job.prompt, color = palette.subtext0, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+            if (job.strategy != ScheduleStrategy.REMIND && !job.waitingForUnlock) {
+                Text(job.strategy.label, color = palette.subtext0, fontSize = 13.sp)
+            }
             if (job.lastStatus.isNotBlank()) {
                 val canOpen = job.lastSessionId.isNotEmpty()
                 val stamp = if (job.lastRunAt > 0) formatScheduleInstant(job.lastRunAt) + "  " else ""
@@ -203,6 +223,10 @@ private fun ScheduleEditor(
     }
     var repeat by rememberSaveable { mutableStateOf(job?.repeat ?: "once") }
     var mode by rememberSaveable { mutableStateOf(job?.mode ?: "chat") }
+    var strategy by rememberSaveable { mutableStateOf(job?.strategy ?: defaultStrategy(mode)) }
+    var notify by rememberSaveable { mutableStateOf(job?.notifyOnFinish ?: true) }
+    var retry by rememberSaveable { mutableStateOf(job?.retryOnFailure ?: false) }
+    val reminder = strategy == ScheduleStrategy.REMIND
     var title by rememberSaveable { mutableStateOf(job?.title.orEmpty()) }
     var prompt by rememberSaveable { mutableStateOf(job?.prompt.orEmpty()) }
     var hint by remember { mutableStateOf("") }
@@ -220,7 +244,8 @@ private fun ScheduleEditor(
                     scope.launch {
                         try {
                             val at = if (repeat == "once") "$date $time" else time
-                            val result = onSave(id.ifEmpty { null }, title, prompt, mode, at, repeat)
+                            val result = onSave(id.ifEmpty { null }, title, prompt, mode, at, repeat,
+                                ScheduleOptions(strategy, reminder || notify, !reminder && retry))
                             if (result.startsWith("错误")) hint = result.removePrefix("错误：") else close()
                         } catch (e: CancellationException) {
                             throw e
@@ -231,7 +256,10 @@ private fun ScheduleEditor(
                         }
                     }
                 },
-            ) { Text(if (job?.enabled == false) "保存并启用" else "保存") }
+            ) {
+                Text(if (job?.enabled == false) "保存并启用" else "保存",
+                    color = if (saving || prompt.isBlank()) palette.overlay0 else palette.lavender)
+            }
         },
         colors = TopAppBarDefaults.topAppBarColors(containerColor = palette.crust),
     )
@@ -240,8 +268,14 @@ private fun ScheduleEditor(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         MuseField(title, { title = it }, Modifier.fillMaxWidth(), placeholder = "名称（选填）")
-        MuseField(prompt, { prompt = it }, Modifier.fillMaxWidth(), placeholder = "希望 Muse 做什么？", singleLine = false)
-        Choices(listOf("chat" to "对话", "task" to "操作手机"), mode) { mode = it }
+        MuseField(prompt, { prompt = it }, Modifier.fillMaxWidth(),
+            placeholder = if (reminder) "提醒内容" else "希望 Muse 做什么？", singleLine = false)
+        if (!reminder) {
+            Choices(listOf("chat" to "对话", "task" to "操作手机"), mode) {
+                if (mode != it) strategy = defaultStrategy(it)
+                mode = it
+            }
+        }
         HorizontalDivider(color = palette.surface1)
         Choices(listOf("once" to "一次", "daily" to "每天", "weekdays" to "工作日"), repeat) {
             repeat = it
@@ -268,6 +302,32 @@ private fun ScheduleEditor(
             }) { Text(time, fontSize = 19.sp, color = palette.text) }
         }
         if (hint.isNotEmpty()) Text(hint, color = palette.red)
+        HorizontalDivider(color = palette.surface1)
+        Column(Modifier.selectableGroup()) {
+            SectionLabel("执行策略")
+            ScheduleStrategy.entries.forEach { option ->
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                        .selectable(strategy == option, role = Role.RadioButton) { strategy = option },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RadioButton(selected = strategy == option, onClick = null)
+                    Text(option.label, Modifier.padding(start = 12.dp), color = palette.text)
+                }
+            }
+        }
+        if (reminder) {
+            NotificationPermission(showLabel = true)
+        } else {
+            if (mode == "task" && strategy == ScheduleStrategy.NOW) {
+                Text("到点时若已锁屏，本次将跳过。", color = palette.subtext0, fontSize = 13.sp)
+            }
+            HorizontalDivider(color = palette.surface1)
+            Column {
+                OptionSwitch("首次请求失败重试一次", retry) { retry = it }
+                OptionSwitch("执行完成后通知", notify) { notify = it }
+            }
+        }
         if (id.isNotEmpty()) {
             TextButton(onClick = { confirmDelete = true }, enabled = !saving) {
                 Text("删除任务", color = palette.red)
@@ -283,6 +343,21 @@ private fun ScheduleEditor(
             },
             dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("取消") } },
         )
+    }
+}
+
+@Composable
+private fun OptionSwitch(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    val palette = LocalPalette.current
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(checked, role = Role.Switch, onValueChange = onChange),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, Modifier.weight(1f), color = palette.text)
+        Switch(checked = checked, onCheckedChange = null, colors = SwitchDefaults.colors(
+            uncheckedTrackColor = palette.surface0, uncheckedThumbColor = palette.subtext0,
+            uncheckedBorderColor = palette.overlay0,
+        ))
     }
 }
 
