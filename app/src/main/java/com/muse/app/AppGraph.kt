@@ -34,7 +34,7 @@ class AppGraph(context: Context) {
     val memoryFiles = MemoryFileStore(app)
     val blocklist = BlocklistStore(app)
     val notes = NoteStore(db)
-    val okHttp = AndroidHttp.client(app)
+    val okHttp = AndroidHttp.client()
     val llm = DeepSeekClient(http = okHttp, allowLoopback = false)
     val http: HttpPort = OkHttpFetcher(okHttp)
     val search = WebSearcher(okHttp)
