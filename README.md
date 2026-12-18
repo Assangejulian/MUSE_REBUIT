@@ -11,6 +11,12 @@
 - 新安装默认 Claude 暖沙。设置的外观页可选择 Claude 暗夜、跟随系统或其他主题，也能切换任务开始时的悬浮球和展开面板。
 - 英文界面使用 Poppins，阅读字体使用 Lora 和 Noto Serif SC。字体授权随包放在 `assets/licenses` 下。Android 8 和 9 使用 Noto Serif SC 作为阅读字体。
 
+## 定时任务
+
+从侧栏打开「定时任务」，点「新建」。选一次、每天或工作日（周一至周五，不跟随节假日调休），再选择时间。默认「对话」只生成回复。「操作手机」可使用设备工具，需要相应权限。也可以在自动模式发「工作日早上八点提醒我喝水」，请在清单核对时间和模式。
+
+点任务卡片可以编辑或删除，用右侧开关暂停或启用。点「查看结果」打开本次对话。任务页右上角的静音铃铛可以开启通知。精确闹钟未授权、系统省电或设备锁屏可能导致延迟或操作失败。很久以前错过的任务（超过 90 分钟）会跳过。已有任务运行时会顺延 3 分钟。
+
 ## 构建
 
 本机需要 JDK 17+ 和 Android SDK 35。
@@ -23,7 +29,13 @@ $env:ANDROID_HOME = "C:\Users\Lenovo\AppData\Local\Android\Sdk"
 
 构建完成后，APK 会自动复制到 `dist/Muse-<version>-debug.apk`。设置 `MUSE_CAPTURES` 环境变量后运行单元测试，还可以导出 Robolectric 界面截图。
 
-设备操作可在设置的设备页启用 Muse 无障碍和 Shizuku。外观页提供显示悬浮窗的授权入口。更新来源为 [GitHub Releases](https://github.com/Assangejulian/MUSE_REBUIT/releases)。
+设备操作可在设置的设备页启用 Muse 无障碍和 Shizuku。外观页提供显示悬浮窗的授权入口。
+
+## 更新
+
+启动时自动检查，也可在「设置 → 更新」手动检查。从 0.7.2 开始，Muse 同时查询 [Gitee 更新仓库](https://gitee.com/moderlick/muse-updates/releases) 和 [GitHub Releases](https://github.com/Assangejulian/MUSE_REBUIT/releases)，选择可用的最新正式版。同版本优先从 Gitee 下载，失败时可尝试另一来源。安装前校验 SHA-256，同版本校验值冲突时停止更新。安装需用户确认。
+
+发布时在两个仓库使用相同的版本标签和 APK。Gitee 发布说明需单独写一行 `SHA-256: <64 位十六进制摘要>`。源码维护在 GitHub。
 
 ## 第一次使用
 

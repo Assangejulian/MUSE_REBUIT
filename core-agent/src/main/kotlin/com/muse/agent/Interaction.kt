@@ -24,6 +24,12 @@ private object IntentPreview {
             """(?:这台|我的|当前|现在)?(?:设备|平板|手机|本机)?的?(?:剩余电量|电量|时间|网络类型|充电状态|几点)""" +
             """(?:还有多少|还剩多少|是多少|多少|了)?[？?]?$""",
     )
+    private val schedule = Regex(
+        """^(?:(?:请|麻烦)你?)?(?:帮我|给我)?(?:设置定时任务|新建定时任务|创建定时任务|定时|提醒我|""" +
+            """(?:每天|每个工作日|工作日|今天|明天|今晚|明早)(?:早上|早晨|中午|下午|晚上)?\s*[0-9一二三四五六七八九十两]+[点:：时]|""" +
+            """\d+\s*(?:分钟|小时)后(?:提醒我|帮我|打开|执行|运行)).+""",
+    )
+    private val scheduleList = Regex("""^(?:查看|列出|看看|显示|查询|我的)?(?:我的)?定时任务(?:清单|列表|有哪些)?[?？]?$""")
     private val localAction = Regex("""^(?:(?:麻烦|请)你?)?(?:帮我|替我|给我)?(记住|保存笔记|记笔记|搜索|搜一下).+""")
     private val discussion = Regex(
         """怎么|如何|为什么|为啥|怎样|能否|是否可以|可不可以|教程|教我|请问|解释|告诉我|分析一下|""" +
@@ -46,7 +52,7 @@ private object IntentPreview {
     private val imperative = Regex(
         """^(?:muse[，,\s]*)?(?:麻烦你?|请你?)?(?:帮我|替我|给我)?\s*(?:""" +
             """(?:回到桌面|返回桌面|回到主页|返回上一页|截屏|截图|锁屏|回到主屏幕)$|""" +
-            """(?:打开|启动|切换到|进入|点按|点击|滑动到|跳转到|关掉|关闭|开启|调高|调低|调大|调小|创建定时任务|设置闹钟|提醒我|播放|暂停播放|运行应用).+|""" +
+            """(?:打开|启动|切换到|进入|点按|点击|滑动到|跳转到|关掉|关闭|开启|调高|调低|调大|调小|设置闹钟|播放|暂停播放|运行应用).+|""" +
             """(?:把|将).+(?:打开|关掉|关闭|调到|调高|调低|调大|调小|设为|切换到).*|""" +
             """(?:查看|查一下|看看|检查|读取|显示|查查|获取).*(?:本机|手机|设备|平板|屏幕|当前页面|电量|蓝牙|亮度|音量|无线网|wlan|wi-?fi|存储空间|系统版本).*|""" +
             """(?:在|用|去).+(?:搜索|查找|打开|播放|点击|查看).+|""" +
@@ -59,9 +65,12 @@ private object IntentPreview {
         val value = raw.trimEnd(' ', '。', '.', '!', '！')
         return when {
             value.isBlank() || value.length > 160 -> review
+            scheduleList.matches(value) -> MessagePlan(ChatMode.TASK, listOf("schedule_list"))
             status.matches(value) -> MessagePlan(ChatMode.TASK, listOf("device_status"))
             inspection.matches(value) -> task
             discussion.containsMatchIn(value) || question.containsMatchIn(value) -> chat
+            schedule.matches(value) && !value.contains('\n') ->
+                MessagePlan(ChatMode.TASK, listOf("schedule_task", "schedule_list", "device_status"))
             quotedOrCompound.containsMatchIn(value) -> review
             else -> when (localAction.matchEntire(value)?.groupValues?.get(1)) {
                 "记住" -> MessagePlan(ChatMode.TASK, listOf("memory_write"))

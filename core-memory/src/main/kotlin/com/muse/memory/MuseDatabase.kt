@@ -127,6 +127,9 @@ interface ScheduleDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(item: ScheduleEntity)
 
+    @Query("UPDATE schedules SET lastSessionId = '' WHERE lastSessionId = :id")
+    suspend fun clearResult(id: String)
+
     @Query("DELETE FROM schedules WHERE id = :id")
     suspend fun delete(id: String)
 }

@@ -168,7 +168,7 @@ fun museToolDefinitions(): List<ToolDefinition> = listOf(
     ),
     toolSchema(
         name = "schedule_task",
-        description = "Add a timed job. Use daily for a standing check; use once plus an absolute time (today 14:32) when you just read a clock from the screen. Do not hardcode app-specific hours unless the user said them.",
+        description = "Add a timed job. Use daily for every day or weekdays for Monday to Friday with HH:mm only; use once plus an absolute time (today 14:32) when you just read a clock from the screen. Do not hardcode app-specific hours unless the user said them.",
         properties = buildJsonObject {
             put("title", buildProps().let {
                 buildJsonObject { put("type", "string"); put("description", "Short title") }
@@ -180,9 +180,9 @@ fun museToolDefinitions(): List<ToolDefinition> = listOf(
             put("when", buildProps().let {
                 buildJsonObject { put("type", "string"); put("description", "08:00, today 14:32, 2026-08-15 14:32, or 30分钟后") }
             })
-            put("repeat", buildEnumProp("once or every day at that clock time", listOf("once", "daily")))
+            put("repeat", buildEnumProp("once, daily or Monday to Friday", listOf("once", "daily", "weekdays")))
         },
-        required = listOf("title", "prompt", "when"),
+        required = listOf("title", "prompt", "mode", "when"),
     ),
     toolSchema(
         name = "schedule_list",

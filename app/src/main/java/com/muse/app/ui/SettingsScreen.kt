@@ -344,7 +344,7 @@ fun SettingsScreen(
                     }
                     4 -> {
                         Text("当前版本 $currentVersion", color = palette.text, fontSize = 15.sp)
-                        Text("来源 github.com/$repoLabel", color = palette.subtext0, fontSize = 13.sp)
+                        Text("更新源  $repoLabel", color = palette.subtext0, fontSize = 13.sp)
                         Spacer(Modifier.height(8.dp))
                         UpdateStatus(update)
                         if (updateHint != null) {
@@ -386,7 +386,7 @@ fun SettingsScreen(
 private fun UpdateStatus(update: UpdateState) {
     val palette = LocalPalette.current
     when (update) {
-        UpdateState.Idle -> Text("启动时会检查 GitHub Release。", color = palette.overlay1, fontSize = 13.sp)
+        UpdateState.Idle -> Text("启动时自动检查更新。", color = palette.overlay1, fontSize = 13.sp)
         UpdateState.Checking -> Text("正在检查…", color = palette.lavender, fontSize = 13.sp)
         is UpdateState.UpToDate -> Text(
             update.detail ?: "已是最新。",
@@ -399,16 +399,18 @@ private fun UpdateStatus(update: UpdateState) {
             fontSize = 13.sp,
         )
         is UpdateState.Downloading -> {
-            val total = update.total.takeIf { it > 0 } ?: 1L
+            val total = update.total.coerceAtLeast(1L)
+            val source = if (update.release.apkUrl.startsWith("https://gitee.com/")) "Gitee" else "GitHub"
             val progress = (update.received.toFloat() / total.toFloat()).coerceIn(0f, 1f)
             Column {
                 Text(
-                    "正在下载 ${update.release.apkName}（${update.received / 1024} KB）",
+                    "$source · 已下载 ${update.received / 1024} KB",
                     color = palette.lavender,
                     fontSize = 13.sp,
                 )
                 Spacer(Modifier.height(6.dp))
-                LinearProgressIndicator(
+                if (update.total <= 0) LinearProgressIndicator(Modifier.fillMaxWidth())
+                else LinearProgressIndicator(
                     progress = { progress },
                     modifier = Modifier.fillMaxWidth(),
                     color = palette.mauve,

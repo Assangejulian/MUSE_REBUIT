@@ -6,6 +6,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.muse.agent.ChatMode
 import com.muse.agent.planMessage
+import com.muse.agent.nextAfterRun
 import com.muse.agent.AgentConfig
 import com.muse.agent.AgentEvent
 import com.muse.agent.UiSafety
@@ -123,22 +124,25 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
-        viewModelScope.launch { graph.scheduleHost.resync() }
     }
 
     fun refreshExactAlarm() {
         _state.update { it.copy(exactAlarm = graph.alarms.canExact()) }
     }
 
-    suspend fun addSchedule(title: String, prompt: String, mode: String, `when`: String, repeat: String): String =
-        graph.actions.scheduleCreate(title, prompt, mode, `when`, repeat)
+    suspend fun saveSchedule(
+        id: String?, title: String, prompt: String, mode: String, time: String, repeat: String,
+    ): String = graph.actions.saveSchedule(id, title, prompt, mode, time, repeat)
 
     fun setScheduleEnabled(id: String, enabled: Boolean) {
         viewModelScope.launch {
             val job = graph.schedules.get(id) ?: return@launch
-            val next = job.copy(enabled = enabled)
-            graph.schedules.upsert(next)
-            graph.alarms.set(next)
+            val time = if (enabled) {
+                nextAfterRun(job.repeat, job.hour, job.minute) ?: job.nextAt
+            } else job.nextAt
+            if (enabled && time <= System.currentTimeMillis()) return@launch
+            val next = job.copy(enabled = enabled, nextAt = time)
+            if (graph.schedules.replaceIfCurrent(job, next)) graph.alarms.set(next)
         }
     }
 

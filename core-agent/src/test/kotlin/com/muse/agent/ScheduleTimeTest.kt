@@ -65,4 +65,36 @@ class ScheduleTimeTest {
         assertEquals(7, at.hour)
         assertEquals(5, at.minute)
     }
+
+    @Test fun weekdaysKeepTheClockAndSkipWeekends() {
+        val friday = now.minusDays(1)
+        val monday = now.plusDays(2).withHour(8).withMinute(30).toInstant().toEpochMilli()
+        assertEquals(monday, parseScheduleWhen("8点半", "工作日", now).nextAt)
+        assertEquals(monday, parseScheduleWhen("08:30", "weekdays", friday).nextAt)
+        assertEquals(monday, nextAfterRun("weekdays", 8, 30, friday.withHour(8).withMinute(30)))
+        assertEquals(friday.withHour(11).toInstant().toEpochMilli(), nextAfterRun("weekdays", 11, 0, friday))
+        assertEquals(null, nextAfterRun("once", 8, 30, friday))
+        assertEquals(now.plusDays(1).withHour(8).withMinute(30).toInstant().toEpochMilli(),
+            parseScheduleWhen("明天8点半", "一次", now).nextAt)
+    }
+
+    @Test fun invalidTimesAreRejectedInsteadOfSchedulingSomethingElse() {
+        listOf("08:60", "24:00", "2026-02-30 09:00", "0分钟后", "今天9点", "3天后").forEach { time ->
+            assertTrue(time, runCatching { parseScheduleWhen(time, "once", now) }.exceptionOrNull() is IllegalArgumentException)
+        }
+        assertTrue(runCatching { parseScheduleWhen("1小时后", "daily", now) }.isFailure)
+        assertTrue(runCatching { parseScheduleWhen("08:00", "weekly", now) }.isFailure)
+    }
+
+    @Test fun autoModeSchedulesWithoutImmediateDeviceActions() {
+        listOf("每天08:00打开相机", "工作日早上八点提醒我喝水", "10分钟后提醒我喝水", "明天8点半打开相机").forEach {
+            val plan = planMessage(it)
+            assertEquals(ChatMode.TASK, plan.mode)
+            assertEquals(listOf("schedule_task", "schedule_list", "device_status"), plan.tools)
+            assertTrue(!plan.needsOverlay)
+        }
+        assertEquals(listOf("schedule_list"), planMessage("查看我的定时任务").tools)
+        assertEquals(ChatMode.CHAT, planMessage("每天08:00打开相机会不会耗电？").mode)
+        assertEquals(ChatMode.CHAT, planMessage("怎么设置定时任务").mode)
+    }
 }

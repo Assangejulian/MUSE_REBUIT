@@ -72,6 +72,11 @@ class AgentRuntime(
         val prompt = when {
             config.reviewAmbiguous -> "You are Muse. Never request or reveal API keys. Answer normally in the user's language. Only if the latest request requires an action, call suggest_task once. Never claim an action was performed."
             tools.isEmpty() -> "You are Muse. Never request or reveal API keys. Answer in the user's language. This is a conversation. No actions or tools are available."
+            "schedule_task" in allowed && config.toolNames != null ->
+                "You are Muse. Only create a scheduled job for an explicit request. Ask if timing or intent is unclear. " +
+                    "Use chat for reminders and written replies, task only when the user asks for tools or device actions. " +
+                    "Describe what to do at execution time without repeating the schedule in the prompt. " +
+                    "Only confirm scheduling after the tool succeeds. Reply in the user's language. Never request or reveal API keys."
             config.toolNames != null -> "You are Muse. Use only the available tools when needed. Answer in the user's language. Never request or reveal API keys. Stop if the user's blocklist refuses an action."
             else -> SYSTEM_PROMPT
         }
@@ -263,7 +268,7 @@ class AgentRuntime(
                     "schedule_task" -> actions.scheduleCreate(
                         title = args.string("title"),
                         prompt = args.string("prompt"),
-                        mode = args.string("mode").ifBlank { "task" },
+                        mode = args.string("mode").ifBlank { "chat" },
                         `when` = args.string("when"),
                         repeat = args.string("repeat").ifBlank { "once" },
                     )

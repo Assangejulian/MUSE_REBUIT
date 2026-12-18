@@ -16,6 +16,8 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import com.muse.agent.ChatMode
 import com.muse.app.ui.ChatScreen
+import com.muse.app.ui.ScheduleScreen
+import com.muse.memory.ScheduleEntity
 import com.muse.app.ui.SettingsScreen
 import com.muse.app.update.UpdateState
 import com.muse.design.MuseTheme
@@ -54,6 +56,48 @@ class MuseUiTest {
     private fun capture(name: String) {
         compose.waitForIdle()
         compose.activityRule.scenario.onActivity { draw(name, it.window.decorView) }
+    }
+
+    @Test fun scheduledTasksCanBeEditedAndResultsOpened() {
+        val sample = ScheduleEntity("abc", "早间简报", "列出今天的三个重点", "chat", "weekdays",
+            8, 30, 1800000000000, true, 1797553800000, "已执行", "thread1", 1797553800000)
+        var saved = ""
+        var opened = ""
+        var deleted = ""
+        val theme = mutableStateOf(MuseThemeMode.ClaudeLight)
+        compose.setContent {
+            MuseTheme(mode = theme.value) {
+                ScheduleScreen(
+                    listOf(sample, sample.copy(id = "def", title = "打开相机", mode = "task",
+                        repeat = "daily", hour = 17, enabled = false, lastRunAt = 0, lastStatus = "", lastSessionId = "")),
+                    true, {}, {}, onSave = { id, _, _, mode, time, repeat ->
+                        saved = "$id $mode $time $repeat"
+                        "OK"
+                    }, onOpenResult = { opened = it }, onToggle = { _, _ -> }, onDelete = { deleted = it },
+                )
+            }
+        }
+        compose.onNodeWithText("08:30").assertIsDisplayed()
+        capture("schedules")
+        compose.onNodeWithText("查看结果").performClick()
+        assertEquals("thread1", opened)
+        compose.onNodeWithText("早间简报").performClick()
+        compose.onNodeWithText("编辑定时任务").assertIsDisplayed()
+        compose.runOnIdle { theme.value = MuseThemeMode.ClaudeDark }
+        capture("schedule-editor")
+        compose.onNodeWithText("每天").performClick()
+        compose.onNodeWithText("保存").performClick()
+        compose.waitForIdle()
+        assertEquals("abc chat 08:30 daily", saved)
+        compose.onNodeWithText("新建").performClick()
+        compose.onNodeWithText("一次").assertIsDisplayed()
+        compose.onNodeWithContentDescription("返回").performClick()
+        compose.onNodeWithText("早间简报").performClick()
+        compose.onNodeWithText("删除任务").performClick()
+        assertEquals("", deleted)
+        compose.onNodeWithText("删除").performClick()
+        compose.waitForIdle()
+        assertEquals("abc", deleted)
     }
 
     @Test fun modesAndSamplesChangeTheDraftWithoutSending() {
@@ -124,7 +168,7 @@ class MuseUiTest {
                 SettingsScreen(
                     settings.value, memoryText = "", onBack = {}, onChange = { settings.value = it(settings.value) },
                     onSaveMemory = {}, onLoadMemory = { "" }, update = UpdateState.Idle,
-                    currentVersion = "0.7.0", repoLabel = "Assangejulian/MUSE_REBUIT",
+                    currentVersion = BuildConfig.VERSION_NAME, repoLabel = "Gitee · GitHub",
                     onCheckUpdate = {}, onDownloadUpdate = {}, onInstallUpdate = {},
                 )
             }

@@ -19,6 +19,7 @@ import com.muse.agent.formatScheduleInstant
 import com.muse.agent.formatSnapshot
 import com.muse.agent.parseDumpBounds
 import com.muse.agent.parseScheduleWhen
+import com.muse.agent.scheduleRepeatLabel
 import com.muse.memory.ScheduleEntity
 import com.muse.memory.ScheduleRepository
 import com.muse.memory.SettingsStore
@@ -343,36 +344,42 @@ class AndroidActions(
         mode: String,
         `when`: String,
         repeat: String,
+    ): String = saveSchedule(null, title, prompt, mode, `when`, repeat)
+
+    suspend fun saveSchedule(
+        id: String?, title: String, prompt: String, mode: String, time: String, repeat: String,
     ): String {
         val store = schedules ?: return "错误：定时存储不可用。"
         val clock = alarms ?: return "错误：闹钟不可用。"
-        val name = title.trim().ifBlank { "未命名" }
         val body = prompt.trim()
-        if (body.isEmpty()) return "错误：prompt 不能为空。"
+        if (body.isEmpty()) return "错误：请填写任务内容。"
+        val name = title.trim().ifBlank { body.lineSequence().first().take(24) }
+        val previous = if (id == null) null else store.get(id) ?: return "错误：任务已被删除。"
         val spec = try {
-            parseScheduleWhen(`when`, repeat)
+            parseScheduleWhen(time, repeat)
         } catch (e: IllegalArgumentException) {
             return "错误：${e.message}"
         }
-        val id = newScheduleId()
         val job = ScheduleEntity(
-            id = id,
+            id = id ?: newScheduleId(),
             title = name,
             prompt = body,
-            mode = if (mode.equals("chat", true)) "chat" else "task",
+            mode = if (mode.equals("task", true)) "task" else "chat",
             repeat = spec.repeat,
             hour = spec.hour,
             minute = spec.minute,
             nextAt = spec.nextAt,
             enabled = true,
-            lastRunAt = 0L,
-            lastStatus = "",
-            createdAt = System.currentTimeMillis(),
+            lastRunAt = previous?.lastRunAt ?: 0L,
+            lastStatus = previous?.lastStatus.orEmpty(),
+            lastSessionId = previous?.lastSessionId.orEmpty(),
+            createdAt = previous?.createdAt ?: System.currentTimeMillis(),
         )
-        store.upsert(job)
+        if (previous == null) store.upsert(job)
+        else if (!store.replaceIfCurrent(previous, job)) return "错误：任务已变更，请重试。"
         clock.set(job)
         val exact = if (clock.canExact()) "" else " 精确闹钟未授权，可能会晚点响。去系统设置允许 Muse 精确闹钟。"
-        return "已写入定时 $id「$name」${if (spec.repeat == "daily") "每天" else "一次"} ${formatScheduleInstant(spec.nextAt)}。$exact"
+        return "已写入定时 ${job.id}「$name」${scheduleRepeatLabel(spec.repeat)} ${formatScheduleInstant(spec.nextAt)}。$exact"
     }
 
     override suspend fun scheduleList(): String {
@@ -381,7 +388,7 @@ class AndroidActions(
         if (jobs.isEmpty()) return "定时清单是空的。"
         return jobs.joinToString("\n") { job ->
             val flag = if (job.enabled) "开" else "关"
-            val kind = if (job.repeat == "daily") "每天" else "一次"
+            val kind = scheduleRepeatLabel(job.repeat)
             val next = if (job.nextAt > 0) formatScheduleInstant(job.nextAt) else "-"
             val last = job.lastStatus.ifBlank { "-" }
             "$flag $kind ${job.id} 「${job.title}」下次 $next 上次：$last"

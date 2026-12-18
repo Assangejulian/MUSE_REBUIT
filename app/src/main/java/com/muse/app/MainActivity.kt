@@ -36,6 +36,12 @@ import kotlinx.coroutines.withContext
 class MainActivity : ComponentActivity(), TaskHost {
     private val viewModel: ChatViewModel by viewModels()
     private var memoryReplaceOnImport = false
+    private var openSchedules by mutableStateOf(false)
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.action == AgentService.OPEN_SCHEDULES) openSchedules = true
+    }
 
     private val memoryImport = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@registerForActivityResult
@@ -53,6 +59,7 @@ class MainActivity : ComponentActivity(), TaskHost {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         (application as MuseApplication).taskHost = this
+        if (savedInstanceState == null && intent.action == AgentService.OPEN_SCHEDULES) openSchedules = true
         enableEdgeToEdge()
         setContent {
             val state by viewModel.state.collectAsStateWithLifecycle()
@@ -64,6 +71,12 @@ class MainActivity : ComponentActivity(), TaskHost {
                 } else {
                     val nav = rememberNavController()
                     var showUpdates by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+                    LaunchedEffect(openSchedules) {
+                        if (openSchedules) {
+                            nav.navigate("schedules") { launchSingleTop = true }
+                            openSchedules = false
+                        }
+                    }
                     NavHost(navController = nav, startDestination = "chat") {
                         composable("chat") {
                             ChatScreen(
@@ -167,8 +180,10 @@ class MainActivity : ComponentActivity(), TaskHost {
                                         )
                                     }
                                 },
-                                onAdd = { title, prompt, mode, `when`, repeat ->
-                                    viewModel.addSchedule(title, prompt, mode, `when`, repeat)
+                                onSave = viewModel::saveSchedule,
+                                onOpenResult = { id ->
+                                    viewModel.openSession(id)
+                                    nav.popBackStack("chat", false)
                                 },
                                 onToggle = viewModel::setScheduleEnabled,
                                 onDelete = viewModel::deleteSchedule,

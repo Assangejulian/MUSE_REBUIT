@@ -29,7 +29,11 @@ class ScheduleAlarms(context: Context) {
         if (Build.VERSION.SDK_INT >= 31 && !am.canScheduleExactAlarms()) {
             am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi)
         } else {
-            am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi)
+            try {
+                am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi)
+            } catch (_: SecurityException) {
+                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi)
+            }
         }
     }
 
@@ -70,26 +74,23 @@ class ScheduleReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != ScheduleAlarms.ACTION_FIRE) return
         val id = intent.getStringExtra(ScheduleAlarms.EXTRA_ID) ?: return
-        val app = context.applicationContext as? MuseApplication ?: return
-        val pending = goAsync()
-        app.graph.scheduleHost.fire(id) {
-            pending.finish()
-        }
+        AgentService.runSchedule(context, id)
     }
 }
 
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action != Intent.ACTION_BOOT_COMPLETED &&
-            intent.action != Intent.ACTION_LOCKED_BOOT_COMPLETED
-        ) {
-            return
+        val clockChanged = when (intent.action) {
+            Intent.ACTION_TIMEZONE_CHANGED, Intent.ACTION_TIME_CHANGED -> true
+            Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED,
+            AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED -> false
+            else -> return
         }
         val app = context.applicationContext as? MuseApplication ?: return
         val pending = goAsync()
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
-                app.graph.scheduleHost.resync()
+                app.graph.scheduleHost.resync(clockChanged)
             } finally {
                 pending.finish()
             }

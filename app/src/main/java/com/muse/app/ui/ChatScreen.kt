@@ -46,6 +46,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Forum
@@ -203,6 +204,18 @@ fun ChatScreen(
                         onNewSession()
                         scope.launch { drawerState.close() }
                     }) { Text("新对话", color = palette.lavender) }
+                }
+                Row(
+                    Modifier.fillMaxWidth().clickable {
+                        scope.launch { drawerState.close() }
+                        onOpenSchedules()
+                    }.padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Outlined.Schedule, null, tint = palette.lavender)
+                    Text("定时任务", Modifier.weight(1f).padding(start = 10.dp), color = palette.text)
+                    val enabled = state.schedules.count { it.enabled }
+                    if (enabled > 0) Text(enabled.toString(), color = palette.lavender)
                 }
                 SessionList(
                     sessions = state.sessions,
@@ -492,16 +505,18 @@ private fun ReceiptBanner(receipt: ScheduleReceipt, onOpen: () -> Unit) {
     val palette = LocalPalette.current
     val missed = receipt.status.contains("错过") || receipt.status.contains("失败")
     Text(
-        text = "定时「${receipt.title}」${receipt.status}" + if (receipt.sessionId.isNotBlank()) "  ·  点开 Session" else "",
-        color = palette.base,
+        text = "定时「${receipt.title}」${receipt.status}" + if (receipt.sessionId.isNotBlank()) "  ·  查看结果" else "",
+        color = if (missed) palette.red else palette.text,
         fontSize = 13.sp,
         fontWeight = FontWeight.Medium,
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis,
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 4.dp)
             .clip(RoundedCornerShape(14.dp))
-            .background(if (missed) palette.peach else palette.green)
-            .clickable(onClick = onOpen)
+            .background(palette.base)
+            .clickable(enabled = receipt.sessionId.isNotBlank(), onClick = onOpen)
             .padding(horizontal = 12.dp, vertical = 8.dp),
     )
 }
@@ -744,7 +759,7 @@ private fun ToolPickerSheet(
                     .padding(vertical = 8.dp),
             )
             Text(
-                "定时任务清单",
+                "定时任务",
                 color = palette.mauve,
                 fontWeight = FontWeight.Medium,
                 modifier = Modifier

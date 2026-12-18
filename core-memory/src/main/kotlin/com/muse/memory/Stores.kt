@@ -1,6 +1,7 @@
 package com.muse.memory
 
 import android.content.Context
+import androidx.room.withTransaction
 import com.muse.llm.ChatMessage
 import com.muse.llm.MuseJson
 import com.muse.llm.ToolCall
@@ -83,7 +84,8 @@ class SessionRepository(private val db: MuseDatabase) {
         db.sessions().upsert(current.copy(updatedAt = System.currentTimeMillis()))
     }
 
-    suspend fun deleteSession(id: String) {
+    suspend fun deleteSession(id: String) = db.withTransaction {
+        db.schedules().clearResult(id)
         db.messages().deleteForSession(id)
         db.sessions().delete(id)
     }
@@ -132,6 +134,13 @@ class ScheduleRepository(private val db: MuseDatabase) {
     suspend fun get(id: String): ScheduleEntity? = db.schedules().get(id)
 
     suspend fun upsert(item: ScheduleEntity) = db.schedules().upsert(item)
+
+    // A late alarm or a running task must not undo a user's edit or deletion.
+    suspend fun replaceIfCurrent(expected: ScheduleEntity, next: ScheduleEntity): Boolean = db.withTransaction {
+        if (db.schedules().get(expected.id) != expected) return@withTransaction false
+        db.schedules().upsert(next)
+        true
+    }
 
     suspend fun delete(id: String) = db.schedules().delete(id)
 }
