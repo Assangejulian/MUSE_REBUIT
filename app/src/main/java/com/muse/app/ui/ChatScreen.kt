@@ -13,6 +13,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -77,10 +79,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.text.style.TextOverflow
+import com.muse.agent.ChatMode
+import com.muse.agent.planMessage
+import com.muse.app.TaskProgress
 import com.muse.agent.museToolChoices
 import com.muse.app.ChatUiState
 import com.muse.llm.MODEL_CATALOG
@@ -109,7 +120,9 @@ fun ChatScreen(
     onSelectModel: (String, ModelProvider?) -> Unit = { _, _ -> },
     onDeleteSession: (String) -> Unit = {},
     onOpenUpdate: () -> Unit = {},
-    onSetTaskMode: (Boolean) -> Unit = {},
+    onSetMode: (ChatMode) -> Unit = {},
+    onPause: () -> Unit = {},
+    onReviewTask: () -> Unit = {},
     onToggleExtraTool: (String) -> Unit = {},
     onImportMemory: () -> Unit = {},
     onOpenSchedules: () -> Unit = {},
@@ -120,6 +133,10 @@ fun ChatScreen(
     val style = LocalMuseStyle.current
     val context = LocalContext.current
     val listState = rememberLazyListState()
+    val preview = remember(state.input, state.mode, state.reviewing, state.progress != null) {
+        if (state.reviewing || state.progress != null && state.input.isBlank()) ChatMode.TASK
+        else planMessage(state.input, state.mode).mode
+    }
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     var toolsOpen by remember { mutableStateOf(false) }
@@ -127,6 +144,12 @@ fun ChatScreen(
     var pendingDelete by remember { mutableStateOf<SessionEntity?>(null) }
     var lastSessionId by remember { mutableStateOf<String?>(null) }
     var prevCount by remember { mutableIntStateOf(0) }
+    val dragging by listState.interactionSource.collectIsDraggedAsState()
+    var follow by remember(state.session?.id) { mutableStateOf(true) }
+    LaunchedEffect(dragging) {
+        if (dragging) follow = false
+        else snapshotFlow { listState.canScrollForward }.collect { if (!it) follow = true }
+    }
     val speech = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val spoken = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
             ?.firstOrNull()
@@ -146,7 +169,7 @@ fun ChatScreen(
         state.messages.size,
         state.running,
         state.messages.lastOrNull()?.content?.length,
-        state.messages.lastOrNull()?.thinking?.length,
+        state.messages.lastOrNull()?.tools?.size,
     ) {
         if (state.messages.isEmpty()) {
             prevCount = 0
@@ -155,13 +178,13 @@ fun ChatScreen(
         val last = state.messages.lastIndex
         val sid = state.session?.id
         val sessionChanged = sid != lastSessionId
-        val loadedBatch = prevCount == 0 && state.messages.size > 1
+        val loadedBatch = state.messages.size > prevCount
         lastSessionId = sid
         prevCount = state.messages.size
-        if (sessionChanged || loadedBatch) {
-            listState.scrollToItem(last)
-        } else if (state.running) {
-            listState.animateScrollToItem(last)
+        if (sessionChanged || loadedBatch) follow = true
+        if (follow && !dragging) {
+            val tail = listState.layoutInfo.visibleItemsInfo.lastOrNull { it.index == last }
+            listState.scrollToItem(last, tail?.size ?: 0)
         }
     }
 
@@ -173,13 +196,14 @@ fun ChatScreen(
                 modifier = Modifier.fillMaxWidth(0.86f).fillMaxHeight(),
                 drawerContainerColor = palette.crust,
             ) {
-                Text(
-                    "Sessions",
-                    color = palette.text,
-                    fontWeight = FontWeight.SemiBold,
-                    fontFamily = style.brandSerif,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 18.dp),
-                )
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("历史对话", color = palette.text, fontWeight = FontWeight.SemiBold,
+                        fontFamily = style.brandSerif, modifier = Modifier.weight(1f))
+                    TextButton(enabled = !state.running, onClick = {
+                        onNewSession()
+                        scope.launch { drawerState.close() }
+                    }) { Text("新对话", color = palette.lavender) }
+                }
                 SessionList(
                     sessions = state.sessions,
                     currentId = state.session?.id,
@@ -208,11 +232,12 @@ fun ChatScreen(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(onClick = { scope.launch { drawerState.open() } }) {
-                Icon(Icons.Outlined.Forum, contentDescription = "Sessions", tint = palette.text)
+                Icon(Icons.Outlined.Forum, contentDescription = "历史对话", tint = palette.text)
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = "Muse",
+                    maxLines = 1,
                     color = palette.text,
                     fontWeight = if (style.isClaude) FontWeight.Medium else FontWeight.SemiBold,
                     fontFamily = style.brandSerif,
@@ -220,23 +245,20 @@ fun ChatScreen(
                     letterSpacing = if (style.isClaude) 0.6.sp else 0.sp,
                 )
                 Text(
-                    state.session?.title ?: "新对话",
+                    state.session?.title?.takeUnless { it == "新 Session" } ?: "新对话",
+                    overflow = TextOverflow.Ellipsis,
                     color = palette.subtext0,
                     fontSize = 12.sp,
                     maxLines = 1,
                 )
             }
-            if (state.running) {
-                IconButton(onClick = onShowBall) {
-                    Icon(Icons.Outlined.RadioButtonUnchecked, contentDescription = "打开小球", tint = palette.mauve)
-                }
-            }
             ModeChip(
-                task = state.settings.taskMode,
+                mode = preview,
+                auto = state.mode == ChatMode.AUTO && !state.reviewing,
                 onClick = { toolsOpen = true },
             )
             ModelChip(label = modelLabel(state.settings.model), onClick = { modelOpen = true })
-            IconButton(onClick = onNewSession) {
+            if (!state.running && LocalConfiguration.current.screenWidthDp >= 360) IconButton(onClick = onNewSession) {
                 Icon(Icons.Outlined.Add, contentDescription = "新对话", tint = palette.text)
             }
             IconButton(onClick = onOpenSettings) {
@@ -269,14 +291,22 @@ fun ChatScreen(
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             if (state.messages.isEmpty()) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    EmptyHint(
-                        title = "今天想做什么？",
-                        body = if (state.settings.taskMode) {
-                            "现在是任务模式，Muse 可以使用全部 Tool。"
-                        } else {
-                            "默认是聊天模式。左侧 + 可以换成任务模式，或只打开某几个 Tool。"
-                        },
-                    )
+                    Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("今天想做什么？", fontFamily = style.brandSerif, color = palette.text,
+                            fontSize = 26.sp, lineHeight = 38.sp)
+                        if (state.input.isBlank()) {
+                            Spacer(Modifier.height(14.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                for (sample in listOf("帮我写封邮件", "打开相机")) {
+                                    Text(sample, color = palette.subtext0, fontSize = 14.sp,
+                                        modifier = Modifier.clip(CircleShape)
+                                            .border(1.dp, palette.surface1, CircleShape)
+                                            .clickable { onInput(sample) }
+                                            .padding(horizontal = 14.dp, vertical = 10.dp))
+                                }
+                            }
+                        }
+                    }
                 }
             } else {
                 LazyColumn(
@@ -292,7 +322,13 @@ fun ChatScreen(
             }
         }
 
-        if (state.error != null && !state.running) {
+        state.progress?.let { TaskBar(it, onPause, onShowBall) }
+        if (state.suggestion != null && !state.running) {
+            TextButton(onClick = onReviewTask, modifier = Modifier.padding(horizontal = 12.dp)) {
+                Text("转为任务并检查内容", color = palette.lavender)
+            }
+        }
+        if (state.error != null) {
             Text(
                 state.error,
                 color = palette.red,
@@ -319,10 +355,10 @@ fun ChatScreen(
 
     if (toolsOpen) {
         ToolPickerSheet(
-            taskMode = state.settings.taskMode,
+            mode = state.mode,
             extraTools = state.extraTools,
             onDismiss = { toolsOpen = false },
-            onSetTaskMode = onSetTaskMode,
+            onSetMode = onSetMode,
             onToggleExtraTool = onToggleExtraTool,
             onImportMemory = {
                 toolsOpen = false
@@ -471,12 +507,49 @@ private fun ReceiptBanner(receipt: ScheduleReceipt, onOpen: () -> Unit) {
 }
 
 @Composable
-private fun ModeChip(task: Boolean, onClick: () -> Unit) {
+private fun TaskBar(progress: TaskProgress, onPause: () -> Unit, onShow: () -> Unit) {
+    val palette = LocalPalette.current
+    val pulse = remember { Animatable(0f) }
+    LaunchedEffect(progress.step, progress.paused) {
+        if (!progress.paused) {
+            pulse.snapTo(1f)
+            pulse.animateTo(0f, tween(1000))
+        } else pulse.snapTo(0f)
+    }
+    Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+        Canvas(Modifier.size(24.dp)) {
+            val color = if (progress.paused) palette.subtext0 else palette.mauve
+            drawCircle(color.copy(alpha = 0.2f * pulse.value), radius = size.width / 2)
+            drawCircle(color, radius = 4.dp.toPx())
+        }
+        val status = if (progress.paused) "已暂停" else progress.label
+        Text(if (progress.step == 0) status else "第 ${progress.step} 步 · $status",
+            color = palette.text, modifier = Modifier.weight(1f), maxLines = 1,
+            fontSize = 14.sp, overflow = TextOverflow.Ellipsis)
+        TextButton(onClick = onPause) {
+            Text(if (progress.paused) "继续" else "暂停", color = palette.lavender)
+        }
+        IconButton(onClick = onShow) {
+            Icon(Icons.Outlined.RadioButtonUnchecked, contentDescription = "打开小球", tint = palette.lavender)
+        }
+    }
+}
+
+private val ChatMode.label get() = when (this) {
+    ChatMode.AUTO -> "自动"
+    ChatMode.CHAT -> "聊天"
+    ChatMode.TASK -> "任务"
+}
+
+@Composable
+private fun ModeChip(mode: ChatMode, auto: Boolean, onClick: () -> Unit) {
     val palette = LocalPalette.current
     val style = LocalMuseStyle.current
+    val task = mode == ChatMode.TASK
     Text(
-        text = if (task) "任务" else "聊天",
-        color = if (task) palette.base else palette.mauve,
+        text = if (auto && mode != ChatMode.AUTO) "自动·${mode.label}" else mode.label,
+        maxLines = 1,
+        color = if (task) MaterialTheme.colorScheme.onPrimary else palette.lavender,
         fontSize = 12.sp,
         fontWeight = FontWeight.Medium,
         modifier = Modifier
@@ -498,11 +571,14 @@ private fun ModelChip(label: String, onClick: () -> Unit) {
     val style = LocalMuseStyle.current
     Text(
         text = label,
-        color = if (style.isClaude) palette.mauve else palette.lavender,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        color = palette.lavender,
         fontSize = 12.sp,
         fontWeight = FontWeight.Medium,
         modifier = Modifier
             .padding(start = 6.dp)
+            .widthIn(max = 78.dp)
             .clip(RoundedCornerShape(999.dp))
             .background(palette.base)
             .then(
@@ -536,6 +612,7 @@ private fun ComposerBar(
             .background(palette.base)
             .border(1.dp, if (style.isClaude) palette.surface1 else palette.surface0, RoundedCornerShape(26.dp))
             .padding(horizontal = 8.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.Bottom,
     ) {
         Box(
@@ -554,13 +631,13 @@ private fun ComposerBar(
             modifier = Modifier
                 .weight(1f)
                 .padding(horizontal = 10.dp, vertical = 8.dp),
-            textStyle = TextStyle(color = palette.text, fontSize = 16.sp, lineHeight = 22.sp),
+            textStyle = MaterialTheme.typography.bodyLarge.copy(color = palette.text, fontSize = 16.sp, lineHeight = 22.sp),
             cursorBrush = SolidColor(palette.mauve),
             maxLines = 6,
             decorationBox = { inner ->
                 Box {
                     if (value.isEmpty()) {
-                        Text("发给 Muse…", color = palette.overlay0, fontSize = 16.sp)
+                        Text("发给 Muse…", color = palette.subtext0, fontSize = 16.sp)
                     }
                     inner()
                 }
@@ -600,8 +677,8 @@ private fun ComposerBar(
         ) {
             Icon(
                 imageVector = if (running) Icons.Outlined.Stop else Icons.Rounded.ArrowUpward,
-                contentDescription = if (running) "Stop" else "发送",
-                tint = if (running || canSend) palette.base else palette.overlay1,
+                contentDescription = if (running) "停止" else "发送",
+                tint = if (running || canSend) MaterialTheme.colorScheme.onPrimary else palette.overlay1,
             )
         }
     }
@@ -610,10 +687,10 @@ private fun ComposerBar(
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun ToolPickerSheet(
-    taskMode: Boolean,
+    mode: ChatMode,
     extraTools: Set<String>,
     onDismiss: () -> Unit,
-    onSetTaskMode: (Boolean) -> Unit,
+    onSetMode: (ChatMode) -> Unit,
     onToggleExtraTool: (String) -> Unit,
     onImportMemory: () -> Unit,
     onOpenSchedules: () -> Unit,
@@ -625,49 +702,38 @@ private fun ToolPickerSheet(
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = palette.base,
     ) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp)) {
-            Text("模式", color = palette.subtext0, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-            Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
-                    selected = !taskMode,
-                    onClick = { onSetTaskMode(false) },
-                    label = { Text("聊天") },
-                    colors = sheetChipColors(palette, !taskMode),
-                    shape = RoundedCornerShape(14.dp),
-                )
-                FilterChip(
-                    selected = taskMode,
-                    onClick = { onSetTaskMode(true) },
-                    label = { Text("任务") },
-                    colors = sheetChipColors(palette, taskMode),
-                    shape = RoundedCornerShape(14.dp),
-                )
-            }
-            Spacer(Modifier.height(6.dp))
-            Text(
-                if (taskMode) "任务模式会打开全部 Tool，适合操作手机。" else "聊天模式默认不用 Tool。点下面的名字可以单独打开某几个。",
-                color = palette.subtext0,
-                fontSize = 13.sp,
-                lineHeight = 18.sp,
-            )
-            Spacer(Modifier.height(16.dp))
-            Text("Tool", color = palette.subtext0, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-            Spacer(Modifier.height(8.dp))
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                museToolChoices().forEach { tool ->
-                    val on = taskMode || tool.name in extraTools
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+            .navigationBarsPadding().padding(horizontal = 20.dp, vertical = 8.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (choice in ChatMode.entries) {
                     FilterChip(
-                        selected = on,
-                        onClick = { if (!taskMode) onToggleExtraTool(tool.name) },
-                        enabled = !taskMode,
-                        label = { Text(tool.label) },
-                        colors = sheetChipColors(palette, on),
+                        selected = mode == choice,
+                        onClick = {
+                            onSetMode(choice)
+                            if (choice != ChatMode.CHAT) onDismiss()
+                        },
+                        label = { Text(choice.label) },
+                        colors = sheetChipColors(palette, mode == choice),
                         shape = RoundedCornerShape(14.dp),
                     )
                 }
             }
-            Spacer(Modifier.height(16.dp))
+            if (mode == ChatMode.CHAT) {
+                SectionLabel("允许的工具")
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    museToolChoices().forEach { tool ->
+                        val on = tool.name in extraTools
+                        FilterChip(
+                            selected = on,
+                            onClick = { onToggleExtraTool(tool.name) },
+                            label = { Text(tool.label) },
+                            colors = sheetChipColors(palette, on),
+                            shape = RoundedCornerShape(14.dp),
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(12.dp))
             Text(
                 "打开悬浮小球",
                 color = palette.mauve,
@@ -704,7 +770,7 @@ private fun ToolPickerSheet(
 private fun sheetChipColors(palette: CatppuccinPalette, selected: Boolean) =
     FilterChipDefaults.filterChipColors(
         selectedContainerColor = palette.mauve,
-        selectedLabelColor = palette.base,
+        selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
         containerColor = palette.surface0,
         labelColor = palette.text,
         disabledContainerColor = palette.surface0,
@@ -727,12 +793,7 @@ private fun MessageBubble(message: UiMessage) {
             modifier = Modifier
                 .widthIn(max = 360.dp)
                 .clip(RoundedCornerShape(if (mine) 20.dp else 22.dp))
-                .background(if (mine) palette.surface0 else palette.base)
-                .then(
-                    if (!mine && style.isClaude) {
-                        Modifier.border(1.dp, palette.surface1.copy(alpha = 0.6f), RoundedCornerShape(22.dp))
-                    } else Modifier,
-                )
+                .background(if (mine) palette.surface0 else if (style.isClaude) palette.crust else palette.base)
                 .then(
                     if (!mine && message.role != "system" && message.content.isNotBlank()) {
                         Modifier.combinedClickable(
@@ -743,7 +804,7 @@ private fun MessageBubble(message: UiMessage) {
                         Modifier
                     },
                 )
-                .padding(14.dp),
+                .padding(if (mine) 14.dp else 4.dp),
         ) {
             if (message.role == "system") {
                 Text(
@@ -757,18 +818,21 @@ private fun MessageBubble(message: UiMessage) {
                 ThinkingBlock(message.thinking, message.streaming && message.content.isEmpty())
                 Spacer(Modifier.height(8.dp))
             }
-            if (message.tools.isNotEmpty()) {
-                message.tools.forEach { ToolChip(it, palette) }
+            val steps = message.tools.filterNot { it.name == "finish" && it.done }
+            if (steps.isNotEmpty()) {
+                steps.forEach { ToolChip(it, palette) }
                 Spacer(Modifier.height(8.dp))
             }
-            if (message.role != "system" && message.content.isNotBlank()) {
+            val summary = message.tools.lastOrNull { it.name == "finish" && it.done }?.result
+                ?.removePrefix("任务已结束：").orEmpty()
+            if (message.role != "system" && (message.content.isNotBlank() || summary.isNotBlank())) {
                 if (mine) {
                     Text(message.content, color = palette.text, fontSize = 16.sp, lineHeight = 24.sp)
                 } else {
-                    MarkdownText(message.content, error = message.error)
+                    MarkdownText(message.content.ifBlank { summary }, error = message.error)
                 }
-            } else if (message.role != "system" && message.streaming && message.thinking.isBlank()) {
-                Text("正在连接 Model…", color = palette.overlay1, fontSize = 14.sp)
+            } else if (message.role != "system" && message.streaming && message.thinking.isBlank() && message.tools.isEmpty()) {
+                Text("正在连接…", color = palette.overlay1, fontSize = 14.sp)
             }
             if (!mine && message.role != "system" && message.content.isNotBlank() && !message.streaming) {
                 Row(
@@ -793,8 +857,7 @@ private fun MessageBubble(message: UiMessage) {
 private fun ThinkingBlock(text: String, live: Boolean) {
     val palette = LocalPalette.current
     val style = LocalMuseStyle.current
-    var expanded by remember { mutableStateOf(live) }
-    LaunchedEffect(live) { if (live) expanded = true }
+    var expanded by remember { mutableStateOf(false) }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -809,7 +872,7 @@ private fun ThinkingBlock(text: String, live: Boolean) {
             .padding(10.dp),
     ) {
         Text(
-            text = if (live) "正在思考…" else (if (style.isClaude) "Claude Thinking · 思考过程" else "思考过程"),
+            text = if (live) "正在思考…" else "思考过程",
             color = if (style.isClaude) palette.mauve else palette.lavender,
             fontSize = 12.sp,
             fontWeight = FontWeight.Medium,
@@ -830,6 +893,8 @@ private fun ThinkingBlock(text: String, live: Boolean) {
 @Composable
 private fun ToolChip(tool: UiTool, palette: CatppuccinPalette) {
     val style = LocalMuseStyle.current
+    var expanded by remember(tool.done, tool.ok) { mutableStateOf(tool.done && !tool.ok) }
+    val label = remember(tool.name) { museToolChoices().find { it.name == tool.name }?.label ?: tool.name }
     val color = when {
         !tool.done -> palette.peach
         tool.ok -> palette.green
@@ -846,17 +911,23 @@ private fun ToolChip(tool: UiTool, palette: CatppuccinPalette) {
                     Modifier.border(1.dp, palette.surface1.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
                 } else Modifier,
             )
-            .padding(8.dp),
+            .clickable(enabled = tool.done && tool.result.isNotBlank()) { expanded = !expanded }
+            .padding(horizontal = 12.dp, vertical = 10.dp),
     ) {
         Text(
-            "Tool · ${tool.name}" + if (!tool.done) " …" else "",
+            label + when {
+                !tool.done -> " …"
+                tool.result.isBlank() -> ""
+                expanded -> "  −"
+                else -> "  ＋"
+            },
             color = color,
             fontSize = 12.sp,
             fontWeight = FontWeight.Medium,
         )
-        if (tool.done && tool.result.isNotBlank()) {
+        if (expanded && tool.result.isNotBlank()) {
             Text(
-                tool.result.take(280),
+                tool.result,
                 color = palette.subtext0,
                 fontSize = 12.sp,
                 lineHeight = 16.sp,

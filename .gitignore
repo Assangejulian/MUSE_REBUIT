@@ -9,6 +9,7 @@
 .externalNativeBuild
 .cxx
 *.apk
+/dist/Muse-*-checks/
 *.ap_
 *.aab
 *.keystore

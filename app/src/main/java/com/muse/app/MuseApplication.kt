@@ -8,6 +8,11 @@ class MuseApplication : Application() {
         private set
     var taskHost: TaskHost? = null
 
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (::graph.isInitialized) graph.overlay.reposition()
+    }
+
     override fun onCreate() {
         super.onCreate()
         graph = AppGraph(this)

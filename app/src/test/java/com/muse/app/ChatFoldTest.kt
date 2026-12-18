@@ -33,6 +33,25 @@ class ChatFoldTest {
     }
 
     @Test
+    fun interruptionClosesOnlyMissingCallsAndHidesOldDiagnostics() {
+        val history = listOf(
+            ChatMessage(role = "user", content = "check"),
+            ChatMessage(role = "system", content = "[device_health]\nold diagnostics"),
+            ChatMessage(role = "assistant", toolCalls = listOf(
+                ToolCall("a", function = ToolFunctionCall("open_app", "{}")),
+                ToolCall("b", function = ToolFunctionCall("ui_snapshot", "{}")),
+            )),
+            ChatMessage(role = "tool", toolCallId = "a", name = "open_app", content = "ok"),
+        )
+        val closure = com.muse.memory.interruptedTurnMessages(history)
+        assertEquals(2, closure.size)
+        assertEquals("b", closure.first().toolCallId)
+        assertEquals("assistant", closure.last().role)
+        assertTrue(com.muse.memory.interruptedTurnMessages(history + closure).isEmpty())
+        assertEquals(2, foldMessagesForUi(history + closure).size)
+    }
+
+    @Test
     fun peelsThoughtTagsOutOfAssistantContent() {
         val ui = foldMessagesForUi(
             listOf(

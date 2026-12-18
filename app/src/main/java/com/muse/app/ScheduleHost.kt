@@ -7,6 +7,11 @@ import com.muse.agent.formatScheduleInstant
 import com.muse.agent.nextAfterRun
 import com.muse.llm.ChatMessage
 import com.muse.memory.ScheduleEntity
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.job
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -97,16 +102,12 @@ class ScheduleHost(
                 append(job.prompt)
             }
             graph.sessions.saveMessage(session.id, ChatMessage(role = "user", content = userText))
-            val health = graph.actions.deviceHealth()
-            graph.sessions.saveMessage(session.id, ChatMessage(role = "system", content = "[device_health]\n$health"))
             val task = job.mode != "chat"
-            if (task && graph.overlay.canDraw()) {
-                if (settings.floatOnTask) graph.overlay.show(settings.theme)
-                else graph.overlay.collapse(settings.theme)
-                graph.overlay.update("定时 · ${job.title}", "Thinking")
-                (app as? MuseApplication)?.taskHost?.enterTaskMode()
-            }
+            val control = if (task) TaskControl(app as MuseApplication) else null
+            val owner = currentCoroutineContext().job
+            var status = "已执行"
             try {
+                withContext(Dispatchers.Main.immediate) { control?.start(settings) { owner.cancel() } }
                 graph.agent.run(
                     history = emptyList(),
                     userText = userText,
@@ -118,25 +119,31 @@ class ScheduleHost(
                         thinkingEnabled = settings.thinkingEnabled,
                         maxTokens = settings.maxTokens,
                         toolNames = if (task) null else emptyList(),
-                        healthText = health,
+                        healthText = if (task) graph.actions.deviceHealth() else null,
+                        paused = control?.paused,
                         provider = settings.resolvedProvider(),
                     ),
                 ).collect { event ->
+                    if (control != null) withContext(Dispatchers.Main.immediate) { control.accept(event) }
                     when (event) {
-                        is AgentEvent.ThinkingDelta ->
-                            graph.overlay.update(event.text, "Thinking")
-                        is AgentEvent.ToolStarted ->
-                            graph.overlay.update("", "Tool · ${event.name}")
+                        is AgentEvent.Failed -> status = "失败：${event.message}"
                         is AgentEvent.TurnMessage ->
                             graph.sessions.saveMessage(session.id, event.message)
                         else -> Unit
                     }
                 }
-                advance(job, "已执行", session.id)
+                advance(job, status, session.id)
+            } catch (cancel: CancellationException) {
+                withContext(NonCancellable) {
+                    graph.sessions.closeInterruptedTurn(session.id)
+                    advance(job, "已停止", session.id)
+                }
+                throw cancel
             } finally {
-                graph.overlay.hide()
-                (app as? MuseApplication)?.taskHost?.exitTaskMode()
+                withContext(NonCancellable + Dispatchers.Main.immediate) { control?.finish() }
             }
+        } catch (cancel: CancellationException) {
+            throw cancel
         } catch (t: Throwable) {
             advance(job, "失败：${t.message ?: t::class.java.simpleName}")
         } finally {

@@ -1,6 +1,9 @@
 package com.muse.llm
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
@@ -46,44 +49,51 @@ class DeepSeekClient(
                 .post(body.toRequestBody(JSON))
                 .build(),
         )
-        val response = try {
-            call.execute()
-        } catch (io: IOException) {
-            emit(LlmEvent.Failed("网络不可用：${io.message ?: "连接失败"}"))
-            return@flow
-        }
-        response.use { resp ->
-            if (!resp.isSuccessful) {
-                val raw = resp.body?.string().orEmpty()
-                emit(LlmEvent.Failed(humanizeHttpError(resp.code, raw), resp.code))
+        // A blocking read must release the task mutex promptly when the user stops.
+        val lifetime = Job(currentCoroutineContext().job)
+        lifetime.invokeOnCompletion { cause -> if (cause != null) call.cancel() }
+        try {
+            val response = try {
+                call.execute()
+            } catch (io: IOException) {
+                emit(LlmEvent.Failed("网络不可用：${io.message ?: "连接失败"}"))
                 return@flow
             }
-            val source = resp.body?.source()
-            if (source == null) {
-                emit(LlmEvent.Failed("模型没有返回内容。", resp.code))
-                return@flow
-            }
-            val acc = StreamAccumulator()
-            while (!source.exhausted()) {
-                val line = source.readUtf8Line() ?: break
-                when (val parsed = SseParser.parseLine(line)) {
-                    SseParse.Ignore -> Unit
-                    SseParse.Done -> {
-                        emit(LlmEvent.Finished(acc.toAssistantMessage()))
-                        return@flow
-                    }
-                    is SseParse.Error -> {
-                        emit(LlmEvent.Failed(parsed.message, resp.code))
-                        return@flow
-                    }
-                    is SseParse.Chunk -> {
-                        val applied = acc.apply(parsed.chunk)
-                        if (!applied.reasoning.isNullOrEmpty()) emit(LlmEvent.ReasoningDelta(applied.reasoning))
-                        if (!applied.content.isNullOrEmpty()) emit(LlmEvent.ContentDelta(applied.content))
+            response.use { resp ->
+                if (!resp.isSuccessful) {
+                    val raw = resp.body?.string().orEmpty()
+                    emit(LlmEvent.Failed(humanizeHttpError(resp.code, raw), resp.code))
+                    return@flow
+                }
+                val source = resp.body?.source()
+                if (source == null) {
+                    emit(LlmEvent.Failed("模型没有返回内容。", resp.code))
+                    return@flow
+                }
+                val acc = StreamAccumulator()
+                while (!source.exhausted()) {
+                    val line = source.readUtf8Line() ?: break
+                    when (val parsed = SseParser.parseLine(line)) {
+                        SseParse.Ignore -> Unit
+                        SseParse.Done -> {
+                            emit(LlmEvent.Finished(acc.toAssistantMessage()))
+                            return@flow
+                        }
+                        is SseParse.Error -> {
+                            emit(LlmEvent.Failed(parsed.message, resp.code))
+                            return@flow
+                        }
+                        is SseParse.Chunk -> {
+                            val applied = acc.apply(parsed.chunk)
+                            if (!applied.reasoning.isNullOrEmpty()) emit(LlmEvent.ReasoningDelta(applied.reasoning))
+                            if (!applied.content.isNullOrEmpty()) emit(LlmEvent.ContentDelta(applied.content))
+                        }
                     }
                 }
+                emit(LlmEvent.Finished(acc.toAssistantMessage()))
             }
-            emit(LlmEvent.Finished(acc.toAssistantMessage()))
+        } finally {
+            lifetime.complete()
         }
     }.flowOn(Dispatchers.IO)
 
@@ -125,4 +135,3 @@ private fun extractErrorMessage(raw: String): String? {
         }
     }.getOrNull()
 }
-

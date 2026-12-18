@@ -4,6 +4,8 @@ import android.app.Application
 import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.muse.agent.ChatMode
+import com.muse.agent.planMessage
 import com.muse.agent.AgentConfig
 import com.muse.agent.AgentEvent
 import com.muse.agent.UiSafety
@@ -16,7 +18,10 @@ import com.muse.llm.catalogOption
 import com.muse.memory.MuseSettings
 import com.muse.memory.ScheduleEntity
 import com.muse.memory.SessionEntity
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -57,6 +62,10 @@ data class ChatUiState(
     val messages: List<UiMessage> = emptyList(),
     val input: String = "",
     val running: Boolean = false,
+    val mode: ChatMode = ChatMode.AUTO,
+    val progress: TaskProgress? = null,
+    val suggestion: String? = null,
+    val reviewing: Boolean = false,
     val error: String? = null,
     val settings: MuseSettings = MuseSettings(),
     val update: UpdateState = UpdateState.Idle,
@@ -64,6 +73,7 @@ data class ChatUiState(
     val updateHint: String? = null,
     val shizukuLine: String = "",
     val a11yLine: String = "",
+    val overlayReady: Boolean = false,
     val extraTools: Set<String> = emptySet(),
     val schedules: List<ScheduleEntity> = emptyList(),
     val exactAlarm: Boolean = true,
@@ -76,6 +86,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     val state: StateFlow<ChatUiState> = _state.asStateFlow()
     private var runJob: Job? = null
     private var sessionId: String? = null
+    private var sessionJob: Job? = null
+    private var control: TaskControl? = null
+    private val drafts = mutableMapOf<String, String>()
 
     init {
         viewModelScope.launch {
@@ -98,7 +111,6 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch { graph.updates.check() }
         refreshShizuku()
-        graph.overlay.onStop = { stop() }
         viewModelScope.launch { UiSafety.load(graph.blocklist.read()) }
         viewModelScope.launch {
             graph.schedules.observe().collect { list ->
@@ -142,7 +154,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         _state.update {
             it.copy(
                 shizukuLine = graph.shizuku.statusLine().replace("\n", " · "),
-                a11yLine = "accessibility_enabled=$a11yOn · live=$a11yLive",
+                a11yLine = when {
+                    a11yLive -> "已连接"
+                    a11yOn -> "已授权，等待连接"
+                    else -> "未开启"
+                },
+                overlayReady = graph.overlay.canDraw(),
             )
         }
     }
@@ -152,8 +169,6 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         refreshShizuku()
         return msg
     }
-
-    fun overlayReady(): Boolean = graph.overlay.canDraw()
 
     fun checkUpdate() {
         viewModelScope.launch { graph.updates.check() }
@@ -172,34 +187,42 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     fun currentVersion(): String = graph.updates.currentVersion
 
-    fun openSession(id: String?) {
-        viewModelScope.launch {
-            val session = graph.sessions.getOrCreateSession(id)
-            sessionId = session.id
+    fun openSession(id: String?) = switchSession(id, create = false)
+
+    fun newSession() = switchSession(null, create = true)
+
+    private fun switchSession(id: String?, create: Boolean) {
+        if (_state.value.running) {
+            _state.update { it.copy(error = "请先停止当前任务。") }
+            return
+        }
+        sessionJob?.cancel()
+        sessionJob = viewModelScope.launch {
+            val session = if (create) graph.sessions.newSession() else graph.sessions.getOrCreateSession(id)
             val stored = graph.sessions.listMessages(session.id)
+            sessionId?.let { previous ->
+                val text = _state.value.input
+                if (text.isBlank()) drafts.remove(previous) else drafts[previous] = text
+            }
+            sessionId = session.id
             _state.update {
                 it.copy(
                     ready = true,
                     session = session,
                     messages = foldMessagesForUi(stored),
+                    input = drafts.remove(session.id).orEmpty(),
                     error = null,
+                    suggestion = null,
+                    reviewing = false,
+                    mode = ChatMode.AUTO,
+                    extraTools = emptySet(),
                 )
             }
         }
     }
 
-    fun newSession() {
-        viewModelScope.launch {
-            val session = graph.sessions.newSession()
-            sessionId = session.id
-            _state.update {
-                it.copy(session = session, messages = emptyList(), error = null, input = "")
-            }
-        }
-    }
-
     fun onInput(value: String) {
-        _state.update { it.copy(input = value) }
+        _state.update { it.copy(input = value, suggestion = null, reviewing = it.reviewing && value.isNotBlank(), error = null) }
     }
 
     fun saveOnboarding(apiKey: String, model: String, baseUrl: String) {
@@ -247,13 +270,24 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun setTaskMode(on: Boolean) {
-        graph.settings.update { it.copy(taskMode = on) }
+    fun setMode(mode: ChatMode) {
+        _state.update {
+            it.copy(mode = mode, reviewing = false, suggestion = null,
+                extraTools = if (mode == ChatMode.CHAT) it.extraTools else emptySet())
+        }
+    }
+
+    fun reviewTask() {
+        _state.update {
+            val request = it.suggestion ?: return@update it
+            if (it.input.isNotBlank()) it else it.copy(input = request, reviewing = true, suggestion = null)
+        }
     }
 
     fun showBall() {
-        val theme = graph.settings.current().theme
-        if (graph.overlay.canDraw()) graph.overlay.collapse(theme)
+        if (!graph.overlay.collapse(graph.settings.current().theme)) {
+            _state.update { it.copy(error = "请在设置中允许显示悬浮窗。") }
+        }
     }
 
     fun hideBall() {
@@ -269,9 +303,17 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun deleteSession(id: String) {
+        if (id == sessionId && _state.value.running) {
+            _state.update { it.copy(error = "停止当前任务后再删除对话。") }
+            return
+        }
+        drafts.remove(id)
         viewModelScope.launch {
             graph.sessions.deleteSession(id)
-            if (sessionId == id) openSession(null)
+            if (sessionId == id) {
+                sessionId = null
+                openSession(null)
+            }
         }
     }
 
@@ -284,47 +326,41 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun send() {
-        val text = _state.value.input.trim()
+        val draft = _state.value
+        val text = draft.input.trim()
         val sid = sessionId ?: return
-        if (text.isEmpty() || _state.value.running) return
-        if (!_state.value.hasKey) {
-            _state.update { it.copy(error = "还没有填写 API Key。") }
+        if (text.isEmpty() || draft.running || sessionJob?.isActive == true) return
+        val settings = graph.settings.current()
+        if (settings.keyForModel().isBlank()) {
+            _state.update { it.copy(error = "请先在设置里填写 ${settings.resolvedProvider().label} 的 API Key。") }
             return
         }
-        _state.update { it.copy(input = "", error = null) }
-        runJob?.cancel()
+        if (!graph.scheduleHost.mutex.tryLock()) {
+            _state.update { it.copy(error = "定时任务正在运行，稍后再发。") }
+            return
+        }
+        val plan = planMessage(text, if (draft.reviewing) ChatMode.TASK else draft.mode, draft.extraTools)
+        val task = if (plan.needsOverlay) TaskControl(getApplication()) { progress ->
+            _state.update { it.copy(progress = progress) }
+        } else null
+        control = task
+        _state.update {
+            it.copy(input = "", error = null, running = true, suggestion = null, reviewing = false,
+                progress = if (task == null) null else TaskProgress())
+        }
         runJob = viewModelScope.launch {
-            if (!graph.scheduleHost.mutex.tryLock()) {
-                _state.update { it.copy(error = "有定时任务正在跑，稍后再发。", running = false) }
-                return@launch
-            }
             val assistantId = UUID.randomUUID().toString()
             try {
-            val userMsg = ChatMessage(role = "user", content = text)
-            graph.sessions.saveMessage(sid, userMsg)
-            _state.update {
-                it.copy(
-                    running = true,
-                    messages = it.messages + userMsg.toUi() + UiMessage(
-                        id = assistantId,
-                        role = "assistant",
-                        content = "",
-                        streaming = true,
-                    ),
-                )
-            }
-            val history = graph.sessions.listMessages(sid).dropLastWhile { it.role == "user" && it.content == text }
-            val settings = graph.settings.current()
-            val task = settings.taskMode
-            val health = graph.actions.deviceHealth()
-            graph.sessions.saveMessage(sid, ChatMessage(role = "system", content = "[device_health]\n$health"))
-            if (task && graph.overlay.canDraw()) {
-                if (settings.floatOnTask) graph.overlay.show(settings.theme)
-                else graph.overlay.collapse(settings.theme)
-                graph.overlay.update("开始任务…", "Thinking")
-                (getApplication() as MuseApplication).taskHost?.enterTaskMode()
-            }
-            try {
+                val history = graph.sessions.listMessages(sid)
+                val userMsg = ChatMessage(role = "user", content = text)
+                graph.sessions.saveMessage(sid, userMsg)
+                _state.update {
+                    it.copy(session = it.session?.copy(title = text.replace('\n', ' ').take(18)),
+                        messages = it.messages + userMsg.toUi() + UiMessage(
+                        id = assistantId, role = "assistant", content = "", streaming = true,
+                    ))
+                }
+                task?.start(settings, ::stop)
                 graph.agent.run(
                     history = history,
                     userText = text,
@@ -335,28 +371,23 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         reasoningEffort = settings.reasoningEffort,
                         thinkingEnabled = settings.thinkingEnabled,
                         maxTokens = settings.maxTokens,
-                        toolNames = if (task) null else _state.value.extraTools.toList(),
-                        healthText = health,
+                        toolNames = plan.tools,
+                        healthText = if (task == null) null else graph.actions.deviceHealth(),
                         provider = settings.resolvedProvider(),
+                        reviewAmbiguous = plan.mode == ChatMode.AUTO,
+                        paused = task?.paused,
                     ),
                 ).collect { event ->
+                    task?.accept(event)
                     when (event) {
-                        is AgentEvent.ThinkingDelta -> {
-                            patchAssistant(assistantId) {
-                                it.copy(thinking = it.thinking + event.text)
-                            }
-                            val think = _state.value.messages.lastOrNull { msg -> msg.id == assistantId }?.thinking.orEmpty()
-                            graph.overlay.update(think, "Thinking")
+                        is AgentEvent.ThinkingDelta -> patchAssistant(assistantId) {
+                            it.copy(thinking = it.thinking + event.text)
                         }
                         is AgentEvent.ContentDelta -> patchAssistant(assistantId) {
                             it.copy(content = it.content + event.text)
                         }
-                        is AgentEvent.ToolStarted -> {
-                            patchAssistant(assistantId) {
-                                it.copy(tools = it.tools + UiTool(event.name, event.args))
-                            }
-                            val think = _state.value.messages.lastOrNull { msg -> msg.id == assistantId }?.thinking.orEmpty()
-                            graph.overlay.update(think, "Tool · ${event.name}")
+                        is AgentEvent.ToolStarted -> patchAssistant(assistantId) {
+                            it.copy(tools = it.tools + UiTool(event.name, event.args))
                         }
                         is AgentEvent.ToolFinished -> patchAssistant(assistantId) {
                             val tools = it.tools.toMutableList()
@@ -373,56 +404,48 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         is AgentEvent.TurnMessage -> {
                             graph.sessions.saveMessage(sid, event.message)
                         }
-                        is AgentEvent.Failed -> {
-                            patchAssistant(assistantId) {
-                                it.copy(
-                                    streaming = false,
-                                    error = true,
-                                    content = it.content.ifBlank { event.message },
-                                )
-                            }
-                            _state.update { it.copy(error = event.message, running = false) }
+                        AgentEvent.SuggestTask -> {
+                            _state.update { if (it.input.isBlank()) it.copy(suggestion = text) else it }
+                            patchAssistant(assistantId) { it.copy(content = "这可能需要切换到任务模式。") }
                         }
-                        is AgentEvent.Completed -> {
-                            patchAssistant(assistantId) { it.copy(streaming = false) }
-                            _state.update { it.copy(running = false) }
+                        is AgentEvent.Failed -> patchAssistant(assistantId) {
+                            it.copy(error = true, content = event.message)
+                        }
+                        is AgentEvent.Completed -> patchAssistant(assistantId) {
+                            it.copy(content = it.content.ifBlank { event.assistant.content.orEmpty() })
                         }
                     }
                 }
+            } catch (cancel: CancellationException) {
+                patchAssistant(assistantId) { message ->
+                    message.copy(
+                        content = message.content.ifBlank { "已停止。" },
+                        tools = message.tools.map { if (it.done) it else it.copy(done = true, ok = false, result = "已停止。") },
+                    )
+                }
+                withContext(NonCancellable) { graph.sessions.closeInterruptedTurn(sid) }
+                throw cancel
+            } catch (failure: Exception) {
+                _state.update { it.copy(error = failure.message ?: "发送失败", input = it.input.ifEmpty { text }) }
             } finally {
-                graph.overlay.hide()
-                (getApplication() as MuseApplication).taskHost?.exitTaskMode()
-                _state.update { it.copy(running = false) }
+                control = null
+                try {
+                    task?.finish()
+                } finally {
+                    graph.scheduleHost.mutex.unlock()
+                }
+                _state.update { it.copy(running = false, progress = null) }
                 patchAssistant(assistantId) { it.copy(streaming = false) }
             }
-            } finally {
-                if (graph.scheduleHost.mutex.isLocked) graph.scheduleHost.mutex.unlock()
-            }
         }
+    }
+
+    fun togglePause() {
+        control?.toggle()
     }
 
     fun stop() {
         runJob?.cancel()
-        runJob = null
-        graph.overlay.hide()
-        (getApplication() as MuseApplication).taskHost?.exitTaskMode()
-        _state.update { current ->
-            current.copy(
-                running = false,
-                messages = current.messages.map { msg ->
-                    if (msg.streaming) msg.copy(streaming = false, content = msg.content.ifBlank { "已停止。" }) else msg
-                },
-            )
-        }
-        val sid = sessionId ?: return
-        viewModelScope.launch { closeOpenTurn(sid, "已停止。") }
-    }
-
-    private suspend fun closeOpenTurn(sessionId: String, reason: String) {
-        val last = graph.sessions.listMessages(sessionId).lastOrNull() ?: return
-        if (last.role == "tool" || last.toolCalls != null) {
-            graph.sessions.saveMessage(sessionId, ChatMessage(role = "assistant", content = reason))
-        }
     }
 
     private fun patchAssistant(id: String, transform: (UiMessage) -> UiMessage) {
@@ -453,13 +476,7 @@ internal fun foldMessagesForUi(messages: List<ChatMessage>): List<UiMessage> {
     var pending: UiMessage? = null
     for (msg in messages) {
         when (msg.role) {
-            "system" -> {
-                if (msg.content.orEmpty().startsWith("[device_health]")) {
-                    pending?.let { out += it }
-                    pending = null
-                    out += msg.toUi().copy(role = "system")
-                }
-            }
+            "system" -> Unit
             "user" -> {
                 pending?.let { out += it }
                 pending = null
@@ -483,7 +500,8 @@ internal fun foldMessagesForUi(messages: List<ChatMessage>): List<UiMessage> {
                 val tools = current.tools.toMutableList()
                 val idx = tools.indexOfLast { it.name == msg.name && it.result.isEmpty() }
                 if (idx >= 0) {
-                    tools[idx] = tools[idx].copy(result = msg.content.orEmpty(), done = true)
+                    tools[idx] = tools[idx].copy(result = msg.content.orEmpty(), done = true,
+                        ok = !msg.content.orEmpty().startsWith("错误："))
                 } else {
                     tools += UiTool(msg.name.orEmpty(), "", msg.content.orEmpty(), done = true)
                 }

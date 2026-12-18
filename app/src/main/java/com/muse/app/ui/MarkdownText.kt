@@ -196,6 +196,7 @@ fun MarkdownText(
                         text = inlineMarkdown(block.text),
                         color = color,
                         fontSize = 16.sp,
+                        fontFamily = style.brandSerif,
                         lineHeight = 24.sp,
                         modifier = Modifier.padding(bottom = 6.dp),
                     )
@@ -208,6 +209,7 @@ fun MarkdownText(
                                 },
                                 color = color,
                                 fontSize = 16.sp,
+                                fontFamily = style.brandSerif,
                                 lineHeight = 24.sp,
                             )
                         }
@@ -221,6 +223,7 @@ fun MarkdownText(
                                 },
                                 color = color,
                                 fontSize = 16.sp,
+                                fontFamily = style.brandSerif,
                                 lineHeight = 24.sp,
                             )
                         }
@@ -260,6 +263,7 @@ fun MarkdownText(
                                 text = inlineMarkdown(block.text),
                                 color = palette.subtext0,
                                 fontSize = 15.sp,
+                                fontFamily = style.brandSerif,
                                 lineHeight = 22.sp,
                                 fontStyle = FontStyle.Italic,
                                 modifier = Modifier.padding(start = 8.dp),

@@ -28,7 +28,7 @@ import com.muse.app.ui.ScheduleScreen
 import com.muse.app.ui.SessionsScreen
 import com.muse.app.ui.SettingsScreen
 import com.muse.design.MuseTheme
-import com.muse.design.MuseThemeMode
+import com.muse.design.themeMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -56,21 +56,14 @@ class MainActivity : ComponentActivity(), TaskHost {
         enableEdgeToEdge()
         setContent {
             val state by viewModel.state.collectAsStateWithLifecycle()
-            val themeMode = when (state.settings.theme) {
-                "claude" -> MuseThemeMode.ClaudeLight
-                "claude_dark" -> MuseThemeMode.ClaudeDark
-                "latte" -> MuseThemeMode.Latte
-                "mocha" -> MuseThemeMode.Mocha
-                "system" -> MuseThemeMode.System
-                else -> MuseThemeMode.Cream
-            }
-            MuseTheme(mode = themeMode) {
+            MuseTheme(mode = themeMode(state.settings.theme)) {
                 if (!state.hasKey) {
                     OnboardingScreen { key, model, base ->
                         viewModel.saveOnboarding(key, model, base)
                     }
                 } else {
                     val nav = rememberNavController()
+                    var showUpdates by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
                     NavHost(navController = nav, startDestination = "chat") {
                         composable("chat") {
                             ChatScreen(
@@ -80,13 +73,15 @@ class MainActivity : ComponentActivity(), TaskHost {
                                 onStop = viewModel::stop,
                                 onNewSession = viewModel::newSession,
                                 onOpenSessions = { nav.navigate("sessions") },
-                                onOpenSettings = { nav.navigate("settings") },
+                                onOpenSettings = { showUpdates = false; nav.navigate("settings") },
                                 onToggleModel = viewModel::toggleModel,
                                 onSelectModel = { id, provider -> viewModel.selectModel(id, provider) },
                                 onDeleteSession = viewModel::deleteSession,
                                 onOpenSession = { id -> viewModel.openSession(id) },
-                                onOpenUpdate = { nav.navigate("settings") },
-                                onSetTaskMode = viewModel::setTaskMode,
+                                onOpenUpdate = { showUpdates = true; nav.navigate("settings") },
+                                onSetMode = viewModel::setMode,
+                                onPause = viewModel::togglePause,
+                                onReviewTask = viewModel::reviewTask,
                                 onToggleExtraTool = viewModel::toggleExtraTool,
                                 onImportMemory = {
                                     memoryReplaceOnImport = false
@@ -131,6 +126,7 @@ class MainActivity : ComponentActivity(), TaskHost {
                                 onSaveBlocklist = viewModel::saveBlocklist,
                                 onLoadBlocklist = { viewModel.readBlocklist() },
                                 update = state.update,
+                                showUpdates = showUpdates,
                                 currentVersion = viewModel.currentVersion(),
                                 repoLabel = viewModel.updateRepoLabel(),
                                 onCheckUpdate = viewModel::checkUpdate,
@@ -139,7 +135,7 @@ class MainActivity : ComponentActivity(), TaskHost {
                                 updateHint = state.updateHint,
                                 shizukuLine = state.shizukuLine,
                                 a11yLine = state.a11yLine,
-                                overlayReady = viewModel.overlayReady(),
+                                overlayReady = state.overlayReady,
                                 onRequestShizuku = { viewModel.requestShizuku() },
                                 onRefreshShizuku = viewModel::refreshShizuku,
                                 onRequestOverlay = {
@@ -182,6 +178,12 @@ class MainActivity : ComponentActivity(), TaskHost {
                 }
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        viewModel.refreshShizuku()
+        viewModel.refreshExactAlarm()
     }
 
     override fun onDestroy() {

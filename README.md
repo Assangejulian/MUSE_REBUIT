@@ -2,17 +2,14 @@
 
 跑在 Android 上的个人 Agent。默认 Model 是 DeepSeek V4 Flash，可一键切到 Pro。
 
-界面是 Catppuccin（默认 Mocha，浅色 Latte）。句子用中文，专业名词保持英文：Agent / Tool / Model / API Key / Token / Thinking / Session。
+## 使用
 
-## 初版能做什么
-
-- 填 API Key 后直接对话
-- Thinking 与回复分开展示
-- 6 个 Tool：`device_status` / `memory_read` / `memory_write` / `note_save` / `http_fetch` / `finish`
-- `memory.md` 跨 Session 记住偏好
-- Flash / Pro、effort、主题可在设置里改
-
-初版**不能**操作其他 App，也不在手机上跑 V4 权重。
+- 默认自动判断聊天和任务。顶部显示发送前的模式预览，点按可手动切换。聊天默认不使用工具，可单独勾选。
+- “怎么打开相机”直接回答，“打开相机”使用设备工具。意图不清时，模型只能建议切换到任务。点选建议后仍需检查草稿并发送。
+- 询问时间或电量、搜索网页、记笔记时，自动模式仅提供对应的工具。手动任务模式保留完整工具集。
+- 悬浮球支持拖动吸边、点按展开、长按暂停或继续。暂停从下一次模型请求或工具调用前生效，已开始的动作可能完成。截图和手势期间悬浮球会暂时隐藏。
+- 新安装默认 Claude 暖沙。设置的外观页可选择 Claude 暗夜、跟随系统或其他主题，也能切换任务开始时的悬浮球和展开面板。
+- 英文界面使用 Poppins，阅读字体使用 Lora 和 Noto Serif SC。字体授权随包放在 `assets/licenses` 下。Android 8 和 9 使用 Noto Serif SC 作为阅读字体。
 
 ## 构建
 
@@ -24,11 +21,9 @@ $env:ANDROID_HOME = "C:\Users\Lenovo\AppData\Local\Android\Sdk"
 .\gradlew.bat assembleDebug --console=plain
 ```
 
-打出来的包会自动拷到 `dist/Muse-<version>-debug.apk`。当前：`dist/Muse-0.2.0-debug.apk`。
+构建完成后，APK 会自动复制到 `dist/Muse-<version>-debug.apk`。设置 `MUSE_CAPTURES` 环境变量后运行单元测试，还可以导出 Robolectric 界面截图。
 
-设备控制：设置里打开 **Muse 无障碍**（点节点），再连 **Shizuku**（启动/shell 兜底）。任务运行时（需悬浮窗权限）主界面收成顶栏浮窗，直播中文 Thinking。
-
-更新从 GitHub Release 拉取：`Assangejulian/MUSE_REBUIT`。需要在仓库发一个带 APK 的 Release（tag 如 `v0.1.1`）。
+设备操作可在设置的设备页启用 Muse 无障碍和 Shizuku。外观页提供显示悬浮窗的授权入口。更新来源为 [GitHub Releases](https://github.com/Assangejulian/MUSE_REBUIT/releases)。
 
 ## 第一次使用
 
@@ -40,7 +35,7 @@ $env:ANDROID_HOME = "C:\Users\Lenovo\AppData\Local\Android\Sdk"
 ## 模块
 
 - `app` — Compose UI
-- `core-design` — Catppuccin
+- `core-design` — 主题、配色与字体
 - `core-llm` — DeepSeek Stream / Tool 协议
-- `core-agent` — Agent 循环
+- `core-agent` — 模式判断、工具授权与 Agent 循环
 - `core-memory` — Session、memory.md、加密设置

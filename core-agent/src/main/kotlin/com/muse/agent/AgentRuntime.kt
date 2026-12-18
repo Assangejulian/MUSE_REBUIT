@@ -5,11 +5,14 @@ import com.muse.llm.ChatRequest
 import com.muse.llm.LlmClient
 import com.muse.llm.LlmEvent
 import com.muse.llm.MuseJson
+import com.muse.llm.toolSchema
 import com.muse.llm.ToolCall
 import com.muse.llm.ModelProvider
 import com.muse.llm.modelSupportsVision
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
@@ -30,6 +33,8 @@ data class AgentConfig(
     val toolNames: List<String>? = null,
     val healthText: String? = null,
     val provider: ModelProvider? = null,
+    val reviewAmbiguous: Boolean = false,
+    val paused: StateFlow<Boolean>? = null,
 )
 
 sealed class AgentEvent {
@@ -38,6 +43,7 @@ sealed class AgentEvent {
     data class ToolStarted(val name: String, val args: String) : AgentEvent()
     data class ToolFinished(val name: String, val result: String, val ok: Boolean) : AgentEvent()
     data class TurnMessage(val message: ChatMessage) : AgentEvent()
+    data object SuggestTask : AgentEvent()
     data class Failed(val message: String) : AgentEvent()
     data class Completed(val assistant: ChatMessage) : AgentEvent()
 }
@@ -59,7 +65,17 @@ class AgentRuntime(
     ): Flow<AgentEvent> = flow {
         val memoryText = runCatching { memory.read() }.getOrDefault("")
         val messages = ArrayList<ChatMessage>()
-        messages += ChatMessage(role = "system", content = SYSTEM_PROMPT)
+        val tools = if (config.reviewAmbiguous) {
+            listOf(toolSchema("suggest_task", "Request user approval for a task. Does not execute it."))
+        } else toolsForRun(config.toolNames)
+        val allowed = tools.map { it.function.name }.toSet()
+        val prompt = when {
+            config.reviewAmbiguous -> "You are Muse. Never request or reveal API keys. Answer normally in the user's language. Only if the latest request requires an action, call suggest_task once. Never claim an action was performed."
+            tools.isEmpty() -> "You are Muse. Never request or reveal API keys. Answer in the user's language. This is a conversation. No actions or tools are available."
+            config.toolNames != null -> "You are Muse. Use only the available tools when needed. Answer in the user's language. Never request or reveal API keys. Stop if the user's blocklist refuses an action."
+            else -> SYSTEM_PROMPT
+        }
+        messages += ChatMessage(role = "system", content = prompt)
         messages += ChatMessage(
             role = "system",
             content = if (memoryText.isBlank()) {
@@ -96,10 +112,11 @@ class AgentRuntime(
 
         try {
             repeat(maxRounds) { round ->
+                config.paused?.first { !it }
                 val request = ChatRequest(
                     model = config.model,
                     messages = messages,
-                    tools = toolsForRun(config.toolNames),
+                    tools = tools,
                     maxTokens = config.maxTokens,
                     reasoningEffort = config.reasoningEffort,
                     thinkingEnabled = config.thinkingEnabled,
@@ -130,9 +147,22 @@ class AgentRuntime(
                     emit(AgentEvent.Completed(assistant))
                     return@flow
                 }
+                if (config.reviewAmbiguous && calls.singleOrNull()?.function?.name == "suggest_task") {
+                    val suggestion = ChatMessage(role = "assistant", content = "这可能需要切换到任务模式。")
+                    persist(suggestion)
+                    emit(AgentEvent.SuggestTask)
+                    emit(AgentEvent.Completed(suggestion))
+                    return@flow
+                }
+                // Validate the whole batch before the first action or history write.
+                if (config.reviewAmbiguous || calls.any { it.function.name !in allowed }) {
+                    fail("本轮包含未授权的工具，已拦截。")
+                    return@flow
+                }
                 messages += assistant
                 persist(assistant)
                 for (call in calls) {
+                    config.paused?.first { !it }
                     val name = call.function.name
                     val key = "$name|${call.function.arguments}"
                     val count = if (name in OBSERVE_TOOLS) {
@@ -141,6 +171,7 @@ class AgentRuntime(
                         ((repeats[key] ?: 0) + 1).also { repeats[key] = it }
                     }
                     emit(AgentEvent.ToolStarted(name, call.function.arguments))
+                    config.paused?.first { !it }
                     val result = if (count >= 3) {
                         "同一个 Tool 用相同参数调用了 3 次。请停止重复，换策略或直接回答用户。"
                     } else {

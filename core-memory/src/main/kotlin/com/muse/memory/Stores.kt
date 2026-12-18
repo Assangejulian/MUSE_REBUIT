@@ -65,7 +65,7 @@ class SessionRepository(private val db: MuseDatabase) {
         val now = System.currentTimeMillis()
         val session = SessionEntity(
             id = UUID.randomUUID().toString(),
-            title = "新 Session",
+            title = "新对话",
             createdAt = now,
             updatedAt = now,
         )
@@ -90,6 +90,10 @@ class SessionRepository(private val db: MuseDatabase) {
 
     suspend fun listMessages(sessionId: String): List<ChatMessage> =
         db.messages().list(sessionId).map { it.toChatMessage() }
+
+    suspend fun closeInterruptedTurn(sessionId: String) {
+        for (message in interruptedTurnMessages(listMessages(sessionId))) saveMessage(sessionId, message)
+    }
 
     suspend fun saveMessage(sessionId: String, message: ChatMessage, id: String = UUID.randomUUID().toString()) {
         val ordinal = db.messages().maxOrdinal(sessionId) + 1
@@ -163,4 +167,21 @@ fun MessageEntity.toChatMessage(): ChatMessage {
         toolCallId = toolCallId.ifBlank { null },
         name = name.ifBlank { null },
     )
+}
+
+
+// Every call needs a matching result before another user turn, even on cancellation.
+fun interruptedTurnMessages(messages: List<ChatMessage>): List<ChatMessage> {
+    val last = messages.indexOfLast { it.role != "tool" && it.role != "system" }
+    if (last < 0) return emptyList()
+    val origin = messages[last]
+    if (origin.role != "user" && origin.toolCalls.isNullOrEmpty()) return emptyList()
+    val answered = messages.drop(last + 1).mapNotNull { it.toolCallId }.toSet()
+    return buildList {
+        for (call in origin.toolCalls.orEmpty()) {
+            if (call.id !in answered) add(ChatMessage(role = "tool", name = call.function.name,
+                toolCallId = call.id, content = "错误：任务已停止，结果未知。"))
+        }
+        add(ChatMessage(role = "assistant", content = "已停止。"))
+    }
 }

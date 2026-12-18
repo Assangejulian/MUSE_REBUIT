@@ -1,0 +1,208 @@
+package com.muse.app
+
+import android.app.Application
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowManager
+import androidx.activity.ComponentActivity
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import com.muse.agent.ChatMode
+import com.muse.app.ui.ChatScreen
+import com.muse.app.ui.SettingsScreen
+import com.muse.app.update.UpdateState
+import com.muse.design.MuseTheme
+import com.muse.design.MuseThemeMode
+import com.muse.memory.MuseSettings
+import java.io.File
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadow.api.Shadow
+import org.robolectric.shadows.ShadowSettings
+import org.robolectric.shadows.ShadowWindowManagerImpl
+
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [33], application = Application::class, qualifiers = "zh-rCN-w384dp-h854dp-port-notnight-xhdpi")
+class MuseUiTest {
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    private fun draw(name: String, view: View) {
+        val directory = System.getenv("MUSE_CAPTURES")?.let(::File) ?: return
+        directory.mkdirs()
+        val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+        view.draw(Canvas(bitmap))
+        File(directory, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        bitmap.recycle()
+    }
+
+    private fun capture(name: String) {
+        compose.waitForIdle()
+        compose.activityRule.scenario.onActivity { draw(name, it.window.decorView) }
+    }
+
+    @Test fun modesAndSamplesChangeTheDraftWithoutSending() {
+        val state = mutableStateOf(ChatUiState())
+        val theme = mutableStateOf(MuseThemeMode.ClaudeLight)
+        var sends = 0
+        compose.setContent {
+            MuseTheme(mode = theme.value) {
+                ChatScreen(
+                    state.value, onInput = { state.value = state.value.copy(input = it) },
+                    onSend = { sends++ }, onStop = {}, onNewSession = {}, onOpenSessions = {},
+                    onOpenSettings = {}, onToggleModel = {}, onSetMode = { state.value = state.value.copy(mode = it) },
+                    onPause = { state.value = state.value.copy(progress = TaskProgress(paused = true)) },
+                )
+            }
+        }
+        compose.onNodeWithText("自动").assertIsDisplayed()
+        capture("home-light")
+        compose.runOnIdle { theme.value = MuseThemeMode.ClaudeDark }
+        capture("home-dark")
+        compose.onNodeWithText("打开相机").performClick()
+        compose.onNodeWithText("自动·任务").assertIsDisplayed()
+        assertEquals(0, sends)
+        capture("draft")
+        compose.onNodeWithText("自动·任务").performClick()
+        compose.onNodeWithText("聊天").performClick()
+        compose.onNodeWithText("允许的工具").assertIsDisplayed()
+        compose.onNodeWithText("任务").performClick()
+        compose.waitForIdle()
+        assertEquals(ChatMode.TASK, state.value.mode)
+        compose.runOnIdle {
+            state.value = state.value.copy(input = "", running = true, progress = TaskProgress("打开应用", 1),
+                messages = listOf(UiMessage("u", "user", "打开相机"), UiMessage("a", "assistant", "正在打开相机。")))
+        }
+        compose.onNodeWithContentDescription("停止").assertIsDisplayed()
+        capture("task")
+        compose.onNodeWithText("暂停").performClick()
+        compose.onNodeWithText("继续").assertIsDisplayed()
+    }
+
+    @Test @Config(qualifiers = "zh-rCN-w320dp-h568dp-port-notnight-xhdpi")
+    fun narrowPhoneKeepsReviewAndModelAccessible() {
+        var reviewed = false
+        compose.setContent {
+            MuseTheme {
+                ChatScreen(
+                    ChatUiState(suggestion = "再试一次", messages = listOf(
+                        UiMessage("u", "user", "再试一次"), UiMessage("a", "assistant", "这可能需要切换到任务模式。"),
+                    )), onInput = {}, onSend = { error("Review must not send") }, onStop = {},
+                    onNewSession = {}, onOpenSessions = {}, onOpenSettings = {}, onToggleModel = {},
+                    onReviewTask = { reviewed = true },
+                )
+            }
+        }
+        compose.onNodeWithText("Flash").assertIsDisplayed()
+        compose.onNodeWithContentDescription("设置").assertIsDisplayed()
+        compose.onNodeWithText("转为任务并检查内容").performClick()
+        assertTrue(reviewed)
+        capture("review-compact")
+    }
+
+    @Test fun settingsRetainThemeAndOverlayChoice() {
+        val settings = mutableStateOf(MuseSettings())
+        assertEquals("claude", settings.value.theme)
+        assertFalse(settings.value.floatOnTask)
+        compose.setContent {
+            MuseTheme(mode = com.muse.design.themeMode(settings.value.theme)) {
+                SettingsScreen(
+                    settings.value, memoryText = "", onBack = {}, onChange = { settings.value = it(settings.value) },
+                    onSaveMemory = {}, onLoadMemory = { "" }, update = UpdateState.Idle,
+                    currentVersion = "0.7.0", repoLabel = "Assangejulian/MUSE_REBUIT",
+                    onCheckUpdate = {}, onDownloadUpdate = {}, onInstallUpdate = {},
+                )
+            }
+        }
+        compose.onNodeWithText("Flash").assertIsDisplayed()
+        capture("settings")
+        compose.onNodeWithText("外观").performClick()
+        compose.onNodeWithText("Claude 暗夜").performClick()
+        compose.onNodeWithText("展开面板").performClick()
+        assertEquals("claude_dark", settings.value.theme)
+        assertTrue(settings.value.floatOnTask)
+        capture("appearance")
+        compose.onNodeWithText("更新").performClick()
+        compose.onNodeWithText("检查更新").assertIsDisplayed()
+    }
+
+    @Test fun overlayPersistsDragAndHidesForCapture() {
+        compose.runOnIdle {
+            val app = compose.activity.application
+            val overlay = CotOverlay(app)
+            ShadowSettings.setCanDrawOverlays(false)
+            assertFalse(overlay.collapse("claude_dark"))
+            ShadowSettings.setCanDrawOverlays(true)
+            val windows = Shadow.extract<ShadowWindowManagerImpl>(app.getSystemService(WindowManager::class.java))
+            val initial = windows.views.size
+            var pauses = 0
+            var stops = 0
+            try {
+                assertTrue(overlay.begin("claude_dark", false, { pauses++ }, { stops++ }))
+                overlay.update("打开应用", 2, "正在打开相机。")
+                val root = windows.views.last() as ViewGroup
+                val ball = root.getChildAt(0)
+                val card = root.getChildAt(1) as ViewGroup
+                fun layout(name: String) {
+                    root.measure(View.MeasureSpec.makeMeasureSpec(root.layoutParams.width, View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(1500, View.MeasureSpec.AT_MOST))
+                    root.layout(0, 0, root.measuredWidth, root.measuredHeight)
+                    draw(name, root)
+                }
+                layout("orb")
+                assertEquals(112, root.height)
+                val params = root.layoutParams as WindowManager.LayoutParams
+                val x = params.x
+                fun touch(action: Int, dx: Float) {
+                    val event = MotionEvent.obtain(0, 0, action, dx, 36f, 0)
+                    ball.dispatchTouchEvent(event)
+                    event.recycle()
+                }
+                touch(MotionEvent.ACTION_DOWN, 36f)
+                touch(MotionEvent.ACTION_MOVE, -550f)
+                touch(MotionEvent.ACTION_UP, -550f)
+                assertTrue(params.x < x)
+                val docked = params.x
+                ball.performLongClick()
+                assertEquals(1, pauses)
+                overlay.setPaused(true)
+                layout("paused")
+                overlay.setPaused(false)
+                ball.performClick()
+                layout("controls")
+                assertEquals(View.VISIBLE, card.visibility)
+                (card.getChildAt(1) as ViewGroup).getChildAt(2).performClick()
+                assertEquals(1, stops)
+                runBlocking {
+                    overlay.whileHidden(0) {
+                        assertEquals(View.INVISIBLE, root.visibility)
+                        overlay.reposition()
+                        assertEquals(View.INVISIBLE, windows.views.last().visibility)
+                    }
+                }
+                assertEquals(View.VISIBLE, windows.views.last().visibility)
+                overlay.collapse("claude_dark")
+                assertEquals(docked, (windows.views.last().layoutParams as WindowManager.LayoutParams).x)
+            } finally {
+                overlay.end()
+                ShadowSettings.setCanDrawOverlays(false)
+            }
+            assertEquals(initial, windows.views.size)
+        }
+    }
+}

@@ -142,19 +142,19 @@ val ClaudeLight = CatppuccinPalette(
     sky = Color(0xFF6A9EA8),
     sapphire = Color(0xFF5B899D),
     blue = Color(0xFF4F7A96),
-    lavender = Color(0xFFB8785E),
-    text = Color(0xFF1F1E1D),
+    lavender = Color(0xFF983F25),
+    text = Color(0xFF141413),
     subtext1 = Color(0xFF4D4A45),
-    subtext0 = Color(0xFF706C64),
+    subtext0 = Color(0xFF65635B),
     overlay2 = Color(0xFF8C867B),
     overlay1 = Color(0xFFA6A094),
     overlay0 = Color(0xFFC4BEB2),
     surface2 = Color(0xFFDCD5C9),
-    surface1 = Color(0xFFE8E2D6),
-    surface0 = Color(0xFFF2ECE1),
-    base = Color(0xFFFAF7F2),
-    mantle = Color(0xFFF4EFE6),
-    crust = Color(0xFFEFE9DF),
+    surface1 = Color(0xFFE8E6DC),
+    surface0 = Color(0xFFF2F0E8),
+    base = Color(0xFFFFFEFB),
+    mantle = Color(0xFFF2F0E8),
+    crust = Color(0xFFFAF9F5),
 )
 
 val ClaudeDark = CatppuccinPalette(
@@ -173,19 +173,19 @@ val ClaudeDark = CatppuccinPalette(
     sky = Color(0xFF7EB3BD),
     sapphire = Color(0xFF6E9FB2),
     blue = Color(0xFF608FAC),
-    lavender = Color(0xFFD98A6C),
-    text = Color(0xFFEDE7DF),
+    lavender = Color(0xFFF29D7C),
+    text = Color(0xFFFAF9F5),
     subtext1 = Color(0xFFC2BCB2),
-    subtext0 = Color(0xFF9E988E),
+    subtext0 = Color(0xFFB0AEA5),
     overlay2 = Color(0xFF7D776E),
     overlay1 = Color(0xFF666159),
     overlay0 = Color(0xFF4F4B44),
     surface2 = Color(0xFF383430),
-    surface1 = Color(0xFF2E2A27),
-    surface0 = Color(0xFF262320),
-    base = Color(0xFF1E1C1A),
-    mantle = Color(0xFF171514),
-    crust = Color(0xFF121110),
+    surface1 = Color(0xFF47463F),
+    surface0 = Color(0xFF35342F),
+    base = Color(0xFF242422),
+    mantle = Color(0xFF1C1C1A),
+    crust = Color(0xFF141413),
 )
 
 enum class MuseThemeMode {
@@ -195,4 +195,23 @@ enum class MuseThemeMode {
     Latte,
     ClaudeLight,
     ClaudeDark,
+}
+
+
+fun themeMode(key: String): MuseThemeMode = when (key) {
+    "claude_dark" -> MuseThemeMode.ClaudeDark
+    "latte" -> MuseThemeMode.Latte
+    "mocha" -> MuseThemeMode.Mocha
+    "cream" -> MuseThemeMode.Cream
+    "system" -> MuseThemeMode.System
+    else -> MuseThemeMode.ClaudeLight
+}
+
+fun paletteFor(mode: MuseThemeMode, darkSystem: Boolean): CatppuccinPalette = when (mode) {
+    MuseThemeMode.Cream -> Cream
+    MuseThemeMode.Mocha -> Mocha
+    MuseThemeMode.Latte -> Latte
+    MuseThemeMode.ClaudeLight -> ClaudeLight
+    MuseThemeMode.ClaudeDark -> ClaudeDark
+    MuseThemeMode.System -> if (darkSystem) ClaudeDark else ClaudeLight
 }

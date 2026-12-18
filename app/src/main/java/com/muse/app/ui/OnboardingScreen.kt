@@ -36,7 +36,7 @@ import com.muse.llm.MODEL_PRO
 fun OnboardingScreen(onContinue: (apiKey: String, model: String, baseUrl: String) -> Unit) {
     val palette = LocalPalette.current
     val style = LocalMuseStyle.current
-    var apiKey by rememberSaveable { mutableStateOf("") }
+    var apiKey by androidx.compose.runtime.remember { mutableStateOf("") }
     var baseUrl by rememberSaveable { mutableStateOf(DEFAULT_BASE_URL) }
     var model by rememberSaveable { mutableStateOf(MODEL_FLASH) }
     var error by rememberSaveable { mutableStateOf<String?>(null) }
@@ -57,24 +57,17 @@ fun OnboardingScreen(onContinue: (apiKey: String, model: String, baseUrl: String
             fontWeight = if (style.isClaude) FontWeight.Medium else FontWeight.SemiBold,
             letterSpacing = if (style.isClaude) 0.6.sp else 0.sp,
         )
-        Text("暖色、慢慢来。", color = palette.subtext0, fontSize = 15.sp)
-        Spacer(Modifier.height(8.dp))
-        Text(
-            "跑在 Android 上的个人 Agent。默认 Model 是 DeepSeek V4 Flash，需要时再切 Pro。",
-            color = palette.subtext0,
-            fontSize = 16.sp,
-            lineHeight = 24.sp,
-        )
         Spacer(Modifier.height(28.dp))
-        SectionLabel("API Key")
+        SectionLabel("DeepSeek API Key")
         MuseField(
             value = apiKey,
+            secret = true,
             onValueChange = { apiKey = it; error = null },
             placeholder = "sk-…",
             modifier = Modifier.fillMaxWidth(),
         )
         Spacer(Modifier.height(16.dp))
-        SectionLabel("Model")
+        SectionLabel("模型")
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf(MODEL_FLASH to "Flash", MODEL_PRO to "Pro").forEach { (id, label) ->
                 FilterChip(

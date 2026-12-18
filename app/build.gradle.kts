@@ -12,8 +12,8 @@ android {
         applicationId = "com.muse.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 26
-        versionName = "0.6.0"
+        versionCode = 27
+        versionName = "0.7.0"
         buildConfigField("String", "GITHUB_OWNER", "\"Assangejulian\"")
         buildConfigField("String", "GITHUB_REPO", "\"MUSE_REBUIT\"")
         ndk {
@@ -41,6 +41,7 @@ android {
         buildConfig = true
         aidl = true
     }
+    testOptions.unitTests.isIncludeAndroidResources = true
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
@@ -72,7 +73,11 @@ dependencies {
     implementation(libs.shizuku.provider)
     implementation(libs.mlkit.text.chinese)
     debugImplementation(libs.androidx.compose.ui.tooling)
+    debugImplementation(libs.androidx.compose.ui.test.manifest)
     testImplementation(libs.junit)
+    testImplementation(libs.robolectric)
+    testImplementation(platform(libs.androidx.compose.bom))
+    testImplementation(libs.androidx.compose.ui.test.junit4)
 }
 
 fun registerDistCopy(buildType: String) {

@@ -20,9 +20,11 @@ class ScriptedLlm(
     private val scripts: MutableList<(List<ChatMessage>) -> ChatMessage>,
 ) : LlmClient {
     val seen = mutableListOf<List<ChatMessage>>()
+    val offered = mutableListOf<List<String>>()
 
     override fun stream(request: ChatRequest, apiKey: String, baseUrl: String): Flow<LlmEvent> = flow {
         seen += request.messages
+        offered.add(request.tools.orEmpty().map { it.function.name })
         val next = scripts.removeFirst()
         val message = next(request.messages)
         message.reasoningContent?.takeIf { it.isNotEmpty() }?.let {
@@ -88,6 +90,87 @@ class AgentRuntimeTest {
         thinkingEnabled = true,
         maxTokens = 1024,
     )
+
+    @Test
+    fun previewKeepsQuestionsQuotedCommandsAndUncertainRequestsSafe() {
+        for (text in listOf("怎么打开微信？", "请解释打开蓝牙的风险", "不要打开相机", "帮我写封邮件",
+            "How do I open Settings?", "打开相机后会怎么样", "翻译：打开蓝牙", "打开地图可以吗")) {
+            assertEquals(text, ChatMode.CHAT, planMessage(text).mode)
+        }
+        for (text in listOf("打开相机", "帮我打开微信", "请帮我把音量调低", "提醒我明早开会", "截屏", "open settings")) {
+            assertEquals(text, ChatMode.TASK, planMessage(text).mode)
+        }
+        for (text in listOf("继续", "再来一次", "打开「相机」", "打开相机然后拍照", "看下这个")) {
+            assertEquals(text, ChatMode.AUTO, planMessage(text).mode)
+        }
+        assertEquals(ChatMode.CHAT, planMessage("打开微信", ChatMode.CHAT).mode)
+        assertEquals(ChatMode.TASK, planMessage("继续", ChatMode.TASK).mode)
+    }
+
+    private fun responseWith(vararg names: String) = ChatMessage(role = "assistant", content = "",
+        toolCalls = names.mapIndexed { index, name ->
+            ToolCall("id$index", function = ToolFunctionCall(name, """{"op":"append","text":"changed"}"""))
+        })
+
+    @Test
+    fun simpleRequestsStayInMuseAndUseOnlyTheNeededTools() {
+        assertEquals(listOf("device_status"), planMessage("我的手机电量还剩多少？").tools)
+        assertEquals(listOf("device_status"), planMessage("现在几点了？").tools)
+        assertEquals(listOf("memory_write"), planMessage("记住我的偏好").tools)
+        assertEquals(listOf("note_save"), planMessage("帮我保存笔记明天开会").tools)
+        assertFalse(planMessage("帮我搜索附近的景点").needsOverlay)
+        assertTrue(planMessage("打开相机").needsOverlay)
+        assertEquals(listOf("memory_read"), planMessage("打开相机", ChatMode.CHAT, setOf("memory_read")).tools)
+        assertTrue(planMessage("禁止打开相机").tools.orEmpty().isEmpty())
+    }
+
+    @Test
+    fun rejectsUnlistedToolsBeforeAnyActionInTheBatch() = runTest {
+        for (scope in listOf(emptyList(), listOf("memory_write"))) {
+            val ports = FakePorts()
+            val llm = ScriptedLlm(mutableListOf({ responseWith("memory_write", "open_app") }))
+            val runtime = AgentRuntime(llm, ports, ports, ports, ports, ports, ports)
+            val events = runtime.run(emptyList(), "hi", config.copy(toolNames = scope)).toList()
+            assertEquals(scope, llm.offered.single())
+            assertTrue(events.last() is AgentEvent.Failed)
+            assertTrue(events.none { it is AgentEvent.ToolStarted || it is AgentEvent.TurnMessage })
+            assertEquals("", ports.memory)
+        }
+    }
+
+    @Test
+    fun suggestionIsNeverAnExecutableOrStoredToolCall() = runTest {
+        for (names in listOf(listOf("suggest_task"), listOf("suggest_task", "memory_write"), listOf("memory_write"))) {
+            val ports = FakePorts()
+            val llm = ScriptedLlm(mutableListOf({ responseWith(*names.toTypedArray()) }))
+            val runtime = AgentRuntime(llm, ports, ports, ports, ports, ports, ports)
+            val events = runtime.run(emptyList(), "continue", config.copy(reviewAmbiguous = true)).toList()
+            assertEquals(listOf("suggest_task"), llm.offered.single())
+            assertTrue(events.none { it is AgentEvent.ToolStarted })
+            assertTrue(events.filterIsInstance<AgentEvent.TurnMessage>().all { it.message.toolCalls.isNullOrEmpty() })
+            assertEquals(names == listOf("suggest_task"), events.contains(AgentEvent.SuggestTask))
+            assertEquals("", ports.memory)
+        }
+    }
+
+    @Test
+    fun pauseDuringInferenceBlocksTheNextToolUntilResume() = runTest {
+        val ports = FakePorts()
+        val pause = kotlinx.coroutines.flow.MutableStateFlow(false)
+        val llm = ScriptedLlm(mutableListOf({
+            pause.value = true
+            responseWith("memory_write")
+        }, { ChatMessage(role = "assistant", content = "done") }))
+        val runtime = AgentRuntime(llm, ports, ports, ports, ports, ports, ports)
+        runtime.run(emptyList(), "save", config.copy(paused = pause)).collect { event ->
+            if (event is AgentEvent.TurnMessage && event.message.toolCalls != null) {
+                assertTrue(pause.value)
+                assertEquals("", ports.memory)
+                pause.value = false
+            }
+        }
+        assertEquals("changed", ports.memory)
+    }
 
     @Test
     fun toolThenAnswerEchoesReasoning() = runTest {

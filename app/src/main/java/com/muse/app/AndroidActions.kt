@@ -22,7 +22,9 @@ import com.muse.agent.parseScheduleWhen
 import com.muse.memory.ScheduleEntity
 import com.muse.memory.ScheduleRepository
 import com.muse.memory.SettingsStore
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import kotlin.math.min
 
@@ -113,13 +115,22 @@ class AndroidActions(
         return compactUiDump(xml)
     }
 
-    override suspend fun tap(x: Int, y: Int): String {
+    private suspend fun <T> withoutOverlay(delayMs: Long = 48L, action: suspend () -> T): T =
+        if (overlay == null) action() else overlay.whileHidden(delayMs, action)
+
+    override suspend fun tap(x: Int, y: Int): String =
+        withoutOverlay { performTap(x, y) }
+
+    private suspend fun performTap(x: Int, y: Int): String {
         a11y()?.let { return it.tap(x, y) }
         val raw = shizuku.exec("input tap $x $y")
         return withFreshTree(if (raw.startsWith("错误：")) raw else "已 tap ($x,$y)\n$raw")
     }
 
-    override suspend fun swipe(x1: Int, y1: Int, x2: Int, y2: Int): String {
+    override suspend fun swipe(x1: Int, y1: Int, x2: Int, y2: Int): String =
+        withoutOverlay { performSwipe(x1, y1, x2, y2) }
+
+    private suspend fun performSwipe(x1: Int, y1: Int, x2: Int, y2: Int): String {
         a11y()?.let { return it.swipe(x1, y1, x2, y2) }
         val raw = shizuku.exec("input swipe $x1 $y1 $x2 $y2 300")
         return withFreshTree(if (raw.startsWith("错误：")) raw else "已 swipe ($x1,$y1)->($x2,$y2)\n$raw")
@@ -194,22 +205,31 @@ class AndroidActions(
         return if (hits.isEmpty()) "没有匹配「$query」。" else hits.joinToString("\n")
     }
 
-    override suspend fun clickNode(id: String): String {
+    override suspend fun clickNode(id: String): String =
+        withoutOverlay { performClickNode(id) }
+
+    private suspend fun performClickNode(id: String): String {
         a11y()?.let { return it.clickId(id) }
         return "错误：click_node 需要无障碍。设置里打开 Accessibility，或改用 click_text / tap。"
     }
 
-    override suspend fun clickText(text: String): String {
+    override suspend fun clickText(text: String): String =
+        withoutOverlay { performClickText(text) }
+
+    private suspend fun performClickText(text: String): String {
         a11y()?.let { return it.clickText(text) }
         val dump = uiDump()
         if (dump.startsWith("错误")) return dump
         val line = dump.lines().firstOrNull { it.contains(text, ignoreCase = true) }
             ?: return "错误：dump 里没有「$text」。"
         val point = parseDumpBounds(line) ?: return "错误：无法解析 bounds：$line"
-        return tap(point.first, point.second)
+        return performTap(point.first, point.second)
     }
 
-    override suspend fun scroll(direction: String): String {
+    override suspend fun scroll(direction: String): String =
+        withoutOverlay { performScroll(direction) }
+
+    private suspend fun performScroll(direction: String): String {
         a11y()?.let { return it.scroll(direction) }
         return "错误：scroll 需要无障碍或改用 swipe。"
     }
@@ -267,9 +287,6 @@ class AndroidActions(
     }
 
     override suspend fun seeScreen(): ScreenImage {
-        val expanded = overlay?.isShowing() == true
-        if (expanded) overlay?.collapse(settings?.current()?.theme ?: "cream")
-        if (expanded) delay(80)
         return try {
             val shot = captureScreen() ?: return ScreenImage(
                 "",
@@ -285,15 +302,10 @@ class AndroidActions(
             )
         } catch (t: Throwable) {
             ScreenImage("", "错误：截屏失败：${t.message ?: t::class.java.simpleName}")
-        } finally {
-            if (expanded) overlay?.show(settings?.current()?.theme ?: "cream")
         }
     }
 
     override suspend fun ocrScreen(): String {
-        val expanded = overlay?.isShowing() == true
-        if (expanded) overlay?.collapse(settings?.current()?.theme ?: "cream")
-        if (expanded) delay(80)
         return try {
             val shot = captureScreen() ?: return "错误：截屏失败。打开无障碍（Android 11+）或连接 Shizuku。"
             val hits = ScreenOcr.read(shot.first)
@@ -301,28 +313,24 @@ class AndroidActions(
             formatOcrHits(hits, shot.second)
         } catch (t: Throwable) {
             "错误：OCR 失败：${t.message ?: t::class.java.simpleName}"
-        } finally {
-            if (expanded) overlay?.show(settings?.current()?.theme ?: "cream")
         }
     }
 
     override suspend fun floatWindow(state: String): String {
         val ov = overlay ?: return "错误：悬浮窗不可用。"
         if (!ov.canDraw()) return "错误：没有悬浮窗权限。去设置开启悬浮窗后再开。"
-        val theme = settings?.current()?.theme ?: "cream"
+        val theme = settings?.current()?.theme ?: "claude"
         return when (state.trim().lowercase()) {
             "on", "true", "1", "show", "panel" -> {
-                settings?.update { it.copy(floatOnTask = true) }
-                ov.show(theme)
-                "悬浮窗已展开。用户点收起变小球，长按小球可关闭。"
+                if (withContext(Dispatchers.Main.immediate) { ov.show(theme) }) "悬浮窗已展开。"
+                else "错误：无法显示悬浮窗。"
             }
             "ball", "bubble", "min" -> {
-                settings?.update { it.copy(floatOnTask = false) }
-                ov.collapse(theme)
-                "已收成小球。点一下打开，长按关闭。"
+                if (withContext(Dispatchers.Main.immediate) { ov.collapse(theme) }) "已收成小球。"
+                else "错误：无法显示悬浮球。"
             }
             "off", "false", "0", "hide" -> {
-                ov.hide()
+                withContext(Dispatchers.Main.immediate) { ov.hide() }
                 "小球已关闭。用户可在 Muse 里再打开，或你再 float_window on/ball。"
             }
             else -> "错误：state 用 on、ball 或 off。"
@@ -409,7 +417,10 @@ class AndroidActions(
 
     private data class Shot(val first: Bitmap, val second: String)
 
-    private suspend fun captureScreen(): Shot? {
+    private suspend fun captureScreen(): Shot? =
+        withoutOverlay(80) { performCaptureScreen() }
+
+    private suspend fun performCaptureScreen(): Shot? {
         a11y()?.captureBitmap()?.let { return Shot(it, "a11y") }
         if (shizuku.isReady()) {
             val bytes = shizuku.screenshot()

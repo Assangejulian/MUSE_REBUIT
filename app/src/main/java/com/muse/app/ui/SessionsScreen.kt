@@ -62,7 +62,7 @@ fun SessionsScreen(
         TopAppBar(
             title = {
                 Text(
-                    text = "Sessions",
+                    text = "历史对话",
                     color = palette.text,
                     fontFamily = style.brandSerif,
                     fontWeight = if (style.isClaude) FontWeight.Medium else FontWeight.SemiBold,
@@ -138,7 +138,7 @@ fun SessionList(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(modifier = Modifier.weight(1f).padding(vertical = 6.dp)) {
-                    Text(session.title, color = palette.text, fontWeight = FontWeight.Medium, fontSize = 16.sp)
+                    Text(session.title.takeUnless { it == "新 Session" } ?: "新对话", color = palette.text, fontWeight = FontWeight.Medium, fontSize = 16.sp)
                     Text(fmt.format(Date(session.updatedAt)), color = palette.overlay1, fontSize = 12.sp)
                 }
                 IconButton(onClick = { onAskDelete(session) }) {

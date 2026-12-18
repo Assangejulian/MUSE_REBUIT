@@ -13,6 +13,10 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material3.DropdownMenuItem
@@ -48,6 +52,7 @@ fun MuseField(
     placeholder: String = "",
     singleLine: Boolean = true,
     enabled: Boolean = true,
+    secret: Boolean = false,
 ) {
     val palette = LocalPalette.current
     val style = LocalMuseStyle.current
@@ -56,6 +61,8 @@ fun MuseField(
         onValueChange = onValueChange,
         enabled = enabled,
         singleLine = singleLine,
+        visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
+        keyboardOptions = if (secret) KeyboardOptions(keyboardType = KeyboardType.Password) else KeyboardOptions.Default,
         textStyle = TextStyle(
             color = palette.text,
             fontSize = 16.sp,
@@ -91,7 +98,7 @@ fun SectionLabel(text: String) {
     val style = LocalMuseStyle.current
     Text(
         text = text,
-        color = if (style.isClaude) palette.mauve.copy(alpha = 0.85f) else palette.subtext0,
+        color = if (style.isClaude) palette.lavender else palette.subtext0,
         fontSize = 12.sp,
         fontWeight = FontWeight.SemiBold,
         letterSpacing = if (style.isClaude) 0.6.sp else 0.4.sp,

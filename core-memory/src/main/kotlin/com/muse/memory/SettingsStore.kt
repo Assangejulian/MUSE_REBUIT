@@ -29,9 +29,8 @@ data class MuseSettings(
     val reasoningEffort: String = "high",
     val thinkingEnabled: Boolean = true,
     val maxTokens: Int = DEFAULT_MAX_TOKENS,
-    val theme: String = "cream",
-    val floatOnTask: Boolean = true,
-    val taskMode: Boolean = false,
+    val theme: String = "claude",
+    val floatOnTask: Boolean = false,
     val geminiKey: String = "",
     val qwenKey: String = "",
     val extraKeys: Map<String, String> = emptyMap(),
@@ -109,7 +108,6 @@ class SettingsStore(context: Context) {
             .putInt(KEY_MAX, next.maxTokens)
             .putString(KEY_THEME, next.theme)
             .putBoolean(KEY_FLOAT, next.floatOnTask)
-            .putBoolean(KEY_TASK_MODE, next.taskMode)
             .putString(KEY_GEMINI, next.geminiKey)
             .putString(KEY_QWEN, next.qwenKey)
             .putString(KEY_EXTRA, encodeKeys(next.extraKeys))
@@ -125,9 +123,8 @@ class SettingsStore(context: Context) {
         reasoningEffort = prefs.getString(KEY_EFFORT, "high") ?: "high",
         thinkingEnabled = prefs.getBoolean(KEY_THINKING, true),
         maxTokens = prefs.getInt(KEY_MAX, DEFAULT_MAX_TOKENS),
-        theme = prefs.getString(KEY_THEME, "cream") ?: "cream",
-        floatOnTask = prefs.getBoolean(KEY_FLOAT, true),
-        taskMode = prefs.getBoolean(KEY_TASK_MODE, false),
+        theme = prefs.getString(KEY_THEME, "claude") ?: "claude",
+        floatOnTask = prefs.getBoolean(KEY_FLOAT, false),
         geminiKey = prefs.getString(KEY_GEMINI, "").orEmpty(),
         qwenKey = prefs.getString(KEY_QWEN, "").orEmpty(),
         extraKeys = decodeKeys(prefs.getString(KEY_EXTRA, "").orEmpty()),
@@ -165,7 +162,6 @@ class SettingsStore(context: Context) {
         const val KEY_MAX = "max_tokens"
         const val KEY_THEME = "theme"
         const val KEY_FLOAT = "float_on_task"
-        const val KEY_TASK_MODE = "task_mode"
         const val KEY_GEMINI = "gemini_key"
         const val KEY_QWEN = "qwen_key"
         const val KEY_EXTRA = "provider_keys"

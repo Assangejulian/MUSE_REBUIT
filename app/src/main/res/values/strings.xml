@@ -2,4 +2,14 @@
 <resources>
     <string name="app_name">Muse</string>
     <string name="a11y_description">Muse reads the current UI tree and can tap nodes during a task you started.</string>
+    <string name="agent_overlay_stop">停止</string>
+    <string name="agent_overlay_pause">暂停</string>
+    <string name="agent_overlay_resume">继续</string>
+    <string name="agent_overlay_expand">详情</string>
+    <string name="agent_overlay_minimize">收起</string>
+    <string name="agent_overlay_description">Muse，%1$s。点按展开，长按暂停或继续</string>
+    <string name="agent_overlay_collapse">收起</string>
+    <string name="agent_overlay_status">第 %1$d 步 · %2$02d:%3$02d</string>
+    <string name="agent_overlay_close">关闭悬浮窗</string>
+    <string name="agent_overlay_idle">Muse，点按展开，长按关闭</string>
 </resources>
