@@ -8,6 +8,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ChatFoldTest {
+    @Test fun onlySuccessfulScheduleWritesIdentifyJobs() {
+        val tool = UiTool("schedule_task", "{}", "已写入定时 s12a4b67c「午间」每天 12:00", done = true)
+        assertEquals("s12a4b67c", tool.savedScheduleId)
+        assertEquals(null, tool.copy(ok = false).savedScheduleId)
+        assertEquals(null, tool.copy(done = false).savedScheduleId)
+        assertEquals(null, tool.copy(name = "schedule_list").savedScheduleId)
+        assertEquals(null, tool.copy(result = "错误：" + tool.result).savedScheduleId)
+        assertEquals(null, tool.copy(result = "已写入定时 s123「午间」").savedScheduleId)
+        assertTrue(foldMessagesForUi(listOf(ChatMessage(role = "assistant", content = tool.result))).single().tools.isEmpty())
+    }
+
     @Test
     fun foldsAssistantToolChainIntoOneBubble() {
         val messages = listOf(

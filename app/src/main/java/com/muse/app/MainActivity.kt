@@ -106,6 +106,9 @@ class MainActivity : ComponentActivity(), TaskHost {
                                     memoryImport.launch(arrayOf("text/plain", "text/markdown", "text/*"))
                                 },
                                 onOpenSchedules = { nav.navigate("schedules") },
+                                onSaveSchedule = viewModel::saveSchedule,
+                                onToggleSchedule = viewModel::setScheduleEnabled,
+                                onDeleteSchedule = viewModel::deleteSchedule,
                                 onShowBall = viewModel::showBall,
                                 onOpenReceipt = { id ->
                                     viewModel.openSession(id)

@@ -7,6 +7,7 @@ import android.app.NotificationManager
 import android.os.Looper
 import android.os.PowerManager
 import com.muse.memory.MuseDatabase
+import com.muse.agent.ScheduleChange
 import com.muse.memory.ScheduleStrategy
 import org.robolectric.shadows.ShadowPowerManager
 import android.content.Context
@@ -201,6 +202,80 @@ class ScheduleHostTest {
         assertTrue(graph.schedules.get(job.id)!!.waitingForUnlock)
     }
 
+    @Test fun agentSettingsAndChatReceiptSurviveRoomAndPartialEdits() = runBlocking {
+        val actions = graph.actions
+        val output = actions.scheduleWrite(null, ScheduleChange(
+            title = "午间", prompt = "打开相机", mode = "task", repeat = "daily", time = "12:00",
+            wakeScreen = true, keepScreenOn = false, restoreScreen = false, waitMinutes = 30,
+            notifyOnFinish = false, retryOnFailure = true, enabled = false,
+        ))
+        val original = graph.schedules.list().single()
+        assertTrue(alarms.scheduledAlarms.isEmpty())
+        assertEquals(ScheduleStrategy.NOW, original.strategy)
+        assertTrue(original.wakeScreen && original.retryOnFailure)
+        assertFalse(original.keepScreenOn || original.restoreScreen || original.notifyOnFinish || original.enabled)
+        assertEquals(30, original.waitMinutes)
+        val session = graph.sessions.newSession()
+        graph.sessions.saveMessage(session.id, com.muse.llm.ChatMessage(role = "assistant", toolCalls = listOf(
+            com.muse.llm.ToolCall("c1", function = com.muse.llm.ToolFunctionCall("schedule_task", "{}")))))
+        graph.sessions.saveMessage(session.id, com.muse.llm.ChatMessage(role = "tool", name = "schedule_task",
+            toolCallId = "c1", content = output))
+        val saved = foldMessagesForUi(graph.sessions.listMessages(session.id))
+        assertEquals(original.id, saved.single().tools.single().savedScheduleId)
+        val updated = actions.scheduleWrite(original.id, ScheduleChange(time = "12:30", repeat = "weekdays"))
+        assertEquals(original.id, UiTool("schedule_update", "{}", updated, done = true).savedScheduleId)
+        val edited = graph.schedules.list().single()
+        assertEquals(original.copy(nextAt = edited.nextAt, minute = 30, repeat = "weekdays"), edited)
+        assertTrue(alarms.scheduledAlarms.isEmpty())
+        actions.scheduleWrite(original.id, ScheduleChange(enabled = true))
+        val active = graph.schedules.list().single()
+        assertEquals(active.nextAt, alarms.scheduledAlarms.single().triggerAtMs)
+        val listing = actions.scheduleList()
+        for (item in listOf("\"wait_minutes\":30", "\"notify_on_finish\":false", "\"retry_on_failure\":true",
+            "\"wake_screen\":true", "\"restore_screen\":false", "\"keep_screen_on\":false", "\"enabled\":true")) {
+            assertTrue(listing, item in listing)
+        }
+        actions.scheduleWrite(active.id, ScheduleChange(enabled = false))
+        assertTrue(alarms.scheduledAlarms.isEmpty())
+        actions.saveSchedule(active.id, "午间", "打开相机", "task", "11:45", "daily")
+        assertFalse(graph.schedules.list().single().enabled)
+        graph.sessions.deleteSession(session.id)
+        assertEquals(active.id, graph.schedules.list().single().id)
+        actions.scheduleCancel(active.id)
+        assertTrue(actions.scheduleWrite(active.id, ScheduleChange(enabled = true)).startsWith("错误："))
+        assertTrue(graph.schedules.list().isEmpty())
+    }
+
+    @Test fun clockOnlyEditKeepsFutureOneTimeDate() = runBlocking {
+        val actions = graph.actions
+        val day = java.time.LocalDate.now().plusDays(5)
+        actions.scheduleWrite(null, ScheduleChange("午间", "打开相机", "task", "$day 12:00", "once"))
+        val original = graph.schedules.list().single()
+        actions.scheduleWrite(original.id, ScheduleChange(time = "13:30"))
+        val expected = day.atTime(13, 30).atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+        assertEquals(original.copy(nextAt = expected, hour = 13, minute = 30), graph.schedules.list().single())
+        assertEquals(expected, alarms.scheduledAlarms.single().triggerAtMs)
+    }
+
+    @Test fun preserveUnlockDeadlineAndRejectImpossibleScheduleChanges() = runBlocking {
+        val waiting = job.copy(mode = "task", strategy = ScheduleStrategy.UNLOCK, waitingForUnlock = true)
+        graph.schedules.upsert(waiting)
+        val actions = graph.actions
+        actions.scheduleWrite(job.id, ScheduleChange(notifyOnFinish = false, waitMinutes = 15))
+        val saved = waiting.copy(notifyOnFinish = false, waitMinutes = 15)
+        assertEquals(saved, graph.schedules.list().single())
+        for (change in listOf(ScheduleChange(waitMinutes = 60), ScheduleChange(mode = "invalid"),
+            ScheduleChange(strategy = "unlock", wakeScreen = true), ScheduleChange(prompt = ""))) {
+            assertTrue(actions.scheduleWrite(job.id, change).startsWith("错误："))
+            assertEquals(saved, graph.schedules.list().single())
+        }
+        actions.scheduleWrite(job.id, ScheduleChange(enabled = false))
+        assertTrue(alarms.scheduledAlarms.isEmpty())
+        assertFalse(graph.schedules.list().single().waitingForUnlock)
+        assertTrue(actions.scheduleWrite(job.id, ScheduleChange(enabled = true)).startsWith("错误："))
+        assertFalse(graph.schedules.list().single().enabled)
+    }
+
     @Test fun perScheduleScreenOptionsSurviveStorageAndEdits() = runBlocking {
         val options = ScheduleOptions(ScheduleStrategy.NOW, wakeScreen = true,
             keepScreenOn = false, restoreScreen = false, waitMinutes = 30)
@@ -279,7 +354,7 @@ class ScheduleHostTest {
     }
 
     @Test fun modelAndEditorPersistTheChosenStrategy() = runBlocking {
-        graph.actions.scheduleCreate("提醒", "喝水", "task", "08:00", "daily", "remind")
+        graph.actions.scheduleWrite(null, ScheduleChange("提醒", "喝水", "task", "08:00", "daily", "remind"))
         val reminder = graph.schedules.list().single()
         assertEquals(ScheduleStrategy.REMIND, reminder.strategy)
         assertEquals("chat", reminder.mode)

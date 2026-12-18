@@ -24,7 +24,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.NotificationsOff
+import androidx.compose.ui.draw.rotate
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -59,7 +61,7 @@ import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
-private typealias SaveSchedule = suspend (String?, String, String, String, String, String, ScheduleOptions) -> String
+internal typealias SaveSchedule = suspend (String?, String, String, String, String, String, ScheduleOptions) -> String
 private val clockFormat = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -153,14 +155,105 @@ private fun BackButton(onBack: () -> Unit) {
 }
 
 @Composable
+internal fun ScheduleConfirmationCard(
+    job: ScheduleEntity, exactAlarm: Boolean, onEdit: () -> Unit,
+    onToggle: (String, Boolean) -> Unit, onDelete: (String) -> Unit,
+) {
+    val palette = LocalPalette.current
+    var expanded by rememberSaveable(job.id) { mutableStateOf(false) }
+    var deleting by rememberSaveable(job.id) { mutableStateOf(false) }
+    val once = job.repeat == "once"
+    val expired = !job.enabled && once && job.nextAt <= System.currentTimeMillis()
+    val status = when {
+        job.lastStatus == "执行中" -> "执行中"
+        job.waitingForUnlock -> "等待解锁"
+        job.enabled -> "已启用"
+        expired && job.lastRunAt > 0L -> "已结束"
+        expired -> "已过期"
+        else -> "已暂停"
+    }
+    val reminder = job.strategy == ScheduleStrategy.REMIND
+    val summary = when {
+        reminder -> "仅提醒"
+        job.wakeScreen && job.restoreScreen -> "自动亮屏 · 完成后恢复屏幕"
+        else -> (if (job.mode == "task") "操作手机" else "对话") + " · " + job.executionLabel
+    }
+    Surface(
+        shape = RoundedCornerShape(20.dp), color = palette.base,
+        border = androidx.compose.foundation.BorderStroke(1.dp, palette.surface1),
+        modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+    ) {
+        Column {
+            Column(Modifier.fillMaxWidth().clickable { expanded = !expanded }
+                .padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(job.displayClock, color = palette.text, fontSize = 24.sp, fontWeight = FontWeight.Medium)
+                    Text(job.displayRepeat, Modifier.weight(1f).padding(horizontal = 10.dp),
+                        color = palette.subtext0, fontSize = 13.sp)
+                    Text(status, color = if (job.enabled) palette.lavender else palette.subtext0,
+                        fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                }
+                Text(job.title, color = palette.text, fontSize = 17.sp,
+                    maxLines = if (expanded) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(summary, Modifier.weight(1f), fontSize = 13.sp, color = palette.subtext0)
+                    Icon(Icons.Outlined.ExpandMore, if (expanded) "收起任务详情" else "展开任务详情",
+                        modifier = Modifier.size(20.dp).rotate(if (expanded) 180f else 0f), tint = palette.subtext0)
+                }
+                if (expanded) {
+                    if (job.prompt != job.title) Text(job.prompt, color = palette.text, fontSize = 14.sp)
+                    if (!reminder) {
+                        val details = buildList {
+                            if (job.mode == "task") {
+                                add(if (job.keepScreenOn) "执行时保亮" else "不保持亮屏")
+                                if (job.wakeScreen && !job.restoreScreen) add("不主动熄屏")
+                            }
+                            if (job.mode == "task" || job.strategy == ScheduleStrategy.UNLOCK) {
+                                add("最多等 ${job.waitMinutes} 分钟")
+                            }
+                            add(if (job.notifyOnFinish) "完成后通知" else "完成后不通知")
+                            add(if (job.retryOnFailure) "首次请求失败重试一次" else "不重试")
+                        }
+                        Text(details.joinToString(" · "), color = palette.subtext0, fontSize = 13.sp)
+                    }
+                }
+                if (job.enabled && !exactAlarm) {
+                    Text("未授权精确闹钟，可能延迟", color = palette.peach, fontSize = 13.sp)
+                }
+            }
+            HorizontalDivider(color = palette.surface1)
+            Row(Modifier.fillMaxWidth()) {
+                TextButton(onClick = onEdit, modifier = Modifier.weight(1f)) { Text("修改", color = palette.lavender) }
+                TextButton(onClick = {
+                    if (expired) onEdit() else onToggle(job.id, !job.enabled)
+                }, modifier = Modifier.weight(1f)) {
+                    Text(if (job.enabled) "暂停" else if (expired) "重新设置" else "恢复", color = palette.lavender)
+                }
+                TextButton(onClick = { deleting = true }, modifier = Modifier.weight(1f)) { Text("删除", color = palette.red) }
+            }
+        }
+    }
+    if (deleting) {
+        ConfirmScheduleDelete(job.title, dismiss = { deleting = false }) {
+            deleting = false
+            onDelete(job.id)
+        }
+    }
+}
+
+private val ScheduleEntity.displayClock: String
+    get() = if (repeat == "once") Instant.ofEpochMilli(nextAt).atZone(ZoneId.systemDefault()).format(clockFormat)
+        else LocalTime.of(hour, minute).format(clockFormat)
+
+private val ScheduleEntity.displayRepeat: String
+    get() = if (repeat == "once") Instant.ofEpochMilli(nextAt).atZone(ZoneId.systemDefault())
+        .format(DateTimeFormatter.ofPattern("M月d日")) else scheduleRepeatLabel(repeat)
+
+@Composable
 private fun ScheduleCard(
     job: ScheduleEntity, onEdit: () -> Unit, onOpenResult: (String) -> Unit, onToggle: (Boolean) -> Unit,
 ) {
     val palette = LocalPalette.current
-    val next = Instant.ofEpochMilli(job.nextAt).atZone(ZoneId.systemDefault())
-    val clock = if (job.repeat == "once") next.toLocalTime() else LocalTime.of(job.hour, job.minute)
-    val label = if (job.repeat == "once") next.format(DateTimeFormatter.ofPattern("M月d日"))
-        else scheduleRepeatLabel(job.repeat)
     val mode = when {
         job.strategy == ScheduleStrategy.REMIND -> "仅提醒"
         job.mode == "chat" -> "对话"
@@ -172,9 +265,9 @@ private fun ScheduleCard(
     ) {
         Column(Modifier.padding(horizontal = 18.dp, vertical = 12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(clock.format(clockFormat), fontSize = 27.sp, fontWeight = FontWeight.Medium,
+                Text(job.displayClock, fontSize = 27.sp, fontWeight = FontWeight.Medium,
                     color = if (job.enabled) palette.text else palette.subtext0)
-                Text("$label · $mode", Modifier.weight(1f).padding(horizontal = 12.dp),
+                Text("${job.displayRepeat} · $mode", Modifier.weight(1f).padding(horizontal = 12.dp),
                     color = palette.subtext0, fontSize = 13.sp)
                 Switch(checked = job.enabled, onCheckedChange = onToggle,
                     colors = SwitchDefaults.colors(
@@ -208,7 +301,7 @@ private fun ScheduleCard(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ScheduleEditor(
+internal fun ScheduleEditor(
     id: String, job: ScheduleEntity?, onSave: SaveSchedule, onDelete: (String) -> Unit, close: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -233,6 +326,7 @@ private fun ScheduleEditor(
     var keepScreenOn by rememberSaveable { mutableStateOf(job?.keepScreenOn ?: true) }
     var restoreScreen by rememberSaveable { mutableStateOf(job?.restoreScreen ?: true) }
     var waitMinutes by rememberSaveable { mutableIntStateOf(job?.waitMinutes ?: 90) }
+    val rearm = job != null && !job.enabled && job.repeat == "once" && job.nextAt <= System.currentTimeMillis()
     val reminder = strategy == ScheduleStrategy.REMIND
     val canWake = mode == "task" && strategy == ScheduleStrategy.NOW
     var title by rememberSaveable { mutableStateOf(job?.title.orEmpty()) }
@@ -257,6 +351,7 @@ private fun ScheduleEditor(
                                     strategy, reminder || notify, !reminder && retry,
                                     wakeScreen = canWake && wakeScreen, keepScreenOn = keepScreenOn,
                                     restoreScreen = restoreScreen, waitMinutes = waitMinutes,
+                                    enabled = if (rearm) true else null,
                                 ))
                             if (result.startsWith("错误")) hint = result.removePrefix("错误：") else close()
                         } catch (e: CancellationException) {
@@ -269,7 +364,7 @@ private fun ScheduleEditor(
                     }
                 },
             ) {
-                Text(if (job?.enabled == false) "保存并启用" else "保存",
+                Text(if (rearm) "保存并启用" else "保存",
                     color = if (saving || prompt.isBlank()) palette.overlay0 else palette.lavender)
             }
         },
@@ -372,15 +467,23 @@ private fun ScheduleEditor(
         }
     }
     if (confirmDelete) {
-        AlertDialog(
-            onDismissRequest = { confirmDelete = false },
-            title = { Text("删除「${job?.title.orEmpty()}」？") },
-            confirmButton = {
-                TextButton(onClick = { onDelete(id); close() }) { Text("删除", color = palette.red) }
-            },
-            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("取消") } },
-        )
+        ConfirmScheduleDelete(job?.title.orEmpty(), dismiss = { confirmDelete = false }) {
+            onDelete(id)
+            close()
+        }
     }
+}
+
+@Composable
+private fun ConfirmScheduleDelete(title: String, dismiss: () -> Unit, delete: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = dismiss,
+        title = { Text("删除「$title」？") },
+        confirmButton = {
+            TextButton(onClick = delete) { Text("删除", color = LocalPalette.current.red) }
+        },
+        dismissButton = { TextButton(onClick = dismiss) { Text("取消") } },
+    )
 }
 
 @Composable

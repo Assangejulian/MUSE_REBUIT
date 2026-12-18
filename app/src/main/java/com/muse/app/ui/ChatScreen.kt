@@ -102,6 +102,9 @@ import kotlinx.coroutines.launch
 import com.muse.app.ScheduleReceipt
 import com.muse.app.UiMessage
 import com.muse.app.UiTool
+import com.muse.app.savedScheduleId
+import androidx.compose.runtime.key
+import androidx.compose.runtime.saveable.rememberSaveable
 import com.muse.design.CatppuccinPalette
 import com.muse.design.LocalPalette
 import com.muse.design.LocalMuseStyle
@@ -127,6 +130,9 @@ fun ChatScreen(
     onToggleExtraTool: (String) -> Unit = {},
     onImportMemory: () -> Unit = {},
     onOpenSchedules: () -> Unit = {},
+    onSaveSchedule: SaveSchedule,
+    onToggleSchedule: (String, Boolean) -> Unit,
+    onDeleteSchedule: (String) -> Unit,
     onShowBall: () -> Unit = {},
     onOpenReceipt: (String) -> Unit = {},
 ) {
@@ -145,6 +151,8 @@ fun ChatScreen(
     var pendingDelete by remember { mutableStateOf<SessionEntity?>(null) }
     var lastSessionId by remember { mutableStateOf<String?>(null) }
     var prevCount by remember { mutableIntStateOf(0) }
+    var editing by rememberSaveable(state.session?.id) { mutableStateOf<String?>(null) }
+    val schedules = remember(state.schedules) { state.schedules.associateBy { it.id } }
     val dragging by listState.interactionSource.collectIsDraggedAsState()
     var follow by remember(state.session?.id) { mutableStateOf(true) }
     LaunchedEffect(dragging) {
@@ -187,6 +195,18 @@ fun ChatScreen(
             val tail = listState.layoutInfo.visibleItemsInfo.lastOrNull { it.index == last }
             listState.scrollToItem(last, tail?.size ?: 0)
         }
+    }
+
+    val editId = editing
+    if (editId != null) {
+        val job = schedules[editId]
+        if (job != null) {
+            Column(Modifier.fillMaxSize().background(palette.crust).navigationBarsPadding().imePadding()) {
+                ScheduleEditor(editId, job, onSaveSchedule, onDeleteSchedule) { editing = null }
+            }
+            return
+        }
+        if (state.schedulesLoaded) LaunchedEffect(editId) { editing = null }
     }
 
     ModalNavigationDrawer(
@@ -330,6 +350,19 @@ fun ChatScreen(
                 ) {
                     items(state.messages, key = { it.id }) { message ->
                         MessageBubble(message)
+                        if (message.role == "assistant") {
+                            message.tools.mapNotNull { it.savedScheduleId }.distinct().forEach { id ->
+                                key(id) {
+                                    val job = schedules[id]
+                                    if (job != null) {
+                                        ScheduleConfirmationCard(job, state.exactAlarm, { editing = id },
+                                            onToggleSchedule, onDeleteSchedule)
+                                    } else if (state.schedulesLoaded && !message.streaming) {
+                                        Text("定时任务已删除", color = palette.subtext0, fontSize = 13.sp)
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -833,7 +866,7 @@ private fun MessageBubble(message: UiMessage) {
                 ThinkingBlock(message.thinking, message.streaming && message.content.isEmpty())
                 Spacer(Modifier.height(8.dp))
             }
-            val steps = message.tools.filterNot { it.name == "finish" && it.done }
+            val steps = message.tools.filterNot { (it.name == "finish" && it.done) || it.savedScheduleId != null }
             if (steps.isNotEmpty()) {
                 steps.forEach { ToolChip(it, palette) }
                 Spacer(Modifier.height(8.dp))

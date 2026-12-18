@@ -68,15 +68,11 @@ class FakePorts : MemoryPort, NotePort, DevicePort, HttpPort, SearchPort, Action
     override suspend fun ocrScreen(): String = "ocr:ok"
     override suspend fun seeScreen(): ScreenImage = ScreenImage("", "see:ok")
     override suspend fun floatWindow(state: String): String = "float:$state"
-    override suspend fun scheduleCreate(
-        title: String,
-        prompt: String,
-        mode: String,
-        `when`: String,
-        repeat: String,
-        strategy: String,
-        wakeScreen: Boolean,
-    ): String = "sched:$title:$strategy"
+    val writes = mutableListOf<Pair<String?, ScheduleChange>>()
+    override suspend fun scheduleWrite(id: String?, change: ScheduleChange): String {
+        writes += id to change
+        return "saved"
+    }
     override suspend fun scheduleList(): String = "(empty)"
     override suspend fun scheduleCancel(id: String): String = "cancel:$id"
     override suspend fun waitFor(text: String, pkg: String, minNodes: Int, ms: Int): String = "wait_for"
@@ -160,6 +156,56 @@ class AgentRuntimeTest {
         assertTrue(planMessage("打开相机").needsOverlay)
         assertEquals(listOf("memory_read"), planMessage("打开相机", ChatMode.CHAT, setOf("memory_read")).tools)
         assertTrue(planMessage("禁止打开相机").tools.orEmpty().isEmpty())
+    }
+
+    @Test fun autoScheduleCommandsOnlyOfferRelevantTools() {
+        val create = listOf("schedule_task", "schedule_list", "device_status")
+        assertEquals(create, planMessage("每天中午12点自动亮屏，帮我打开抖音极速版领金币，领完再熄屏").tools)
+        assertEquals(create, planMessage("每天中午 12 点自动亮屏，帮我打开抖音极速版领金币，领完再熄屏。有密码就等我解锁，最多等 30 分钟，完成后通知我").tools)
+        assertEquals(create, planMessage("每天中午12点打开相机，失败后重试一次，完成后不要通知").tools)
+        for (text in listOf("暂停领金币任务", "帮我把领金币定时任务改到12:30", "恢复定时任务「领金币」", "修改定时任务，失败重试")) {
+            assertEquals(text, listOf("schedule_list", "schedule_update"), planMessage(text).tools)
+        }
+        assertEquals(listOf("schedule_list", "schedule_cancel"), planMessage("删除领金币定时任务").tools)
+        assertEquals(listOf("schedule_list"), planMessage("查看我的定时任务").tools)
+        for (text in listOf("怎么暂停领金币任务", "不要删除定时任务", "暂停定时任务可以吗", "每天12点不要打开相机", "每天12点不要提醒我", "取消暂停定时任务", "删除定时任务失败了")) {
+            assertEquals(text, ChatMode.CHAT, planMessage(text).mode)
+        }
+    }
+
+    @Test fun scheduleDefinitionsExposeEverySettingForCreationAndEditing() {
+        val fields = setOf("title", "prompt", "when", "repeat", "mode", "strategy", "notify_on_finish",
+            "retry_on_failure", "wake_screen", "keep_screen_on", "restore_screen", "wait_minutes", "enabled")
+        val schemas = museToolDefinitions().associate { it.function.name to it.function.parameters }
+        val create = schemas.getValue("schedule_task")
+        val update = schemas.getValue("schedule_update")
+        assertEquals(fields, create.properties.keys)
+        assertEquals(fields + "id", update.properties.keys)
+        assertEquals(listOf("id"), update.required)
+        assertEquals(create.properties, update.properties.filterKeys { it != "id" })
+    }
+
+    @Test fun scheduleToolsCarryExplicitFalseAndPreserveOmittedFields() = runTest {
+        val ports = FakePorts()
+        fun call(name: String, json: String) = ChatMessage(role = "assistant",
+            toolCalls = listOf(ToolCall(id = "call", function = ToolFunctionCall(name, json))))
+        val llm = ScriptedLlm(mutableListOf(
+            { call("schedule_task", """{"title":"a","prompt":"b","when":"12:00","mode":"task","repeat":"daily","strategy":"now","wake_screen":true,"restore_screen":false,"keep_screen_on":false,"notify_on_finish":false,"retry_on_failure":true,"wait_minutes":30,"enabled":false}""") },
+            { call("schedule_update", """{"id":"s12345678","enabled":true}""") },
+            { call("schedule_update", """{"enabled":false}""") },
+            { call("schedule_update", """{"id":"s12345678","wait_minutes":60}""") },
+            { call("schedule_update", """{"id":"s12345678","wake_screen":"maybe"}""") },
+            { ChatMessage(role = "assistant", content = "done") },
+        ))
+        val events = AgentRuntime(llm, ports, ports, ports, ports, ports, ports)
+            .run(emptyList(), "schedule", config.copy(toolNames = listOf("schedule_task", "schedule_update"))).toList()
+        assertEquals(3, events.filterIsInstance<AgentEvent.ToolFinished>().count { !it.ok })
+        assertEquals(2, ports.writes.size)
+        assertEquals(null to ScheduleChange("a", "b", "task", "12:00", "daily", "now",
+            wakeScreen = true, keepScreenOn = false, restoreScreen = false, waitMinutes = 30,
+            notifyOnFinish = false, retryOnFailure = true, enabled = false), ports.writes.first())
+        assertEquals("s12345678" to ScheduleChange(enabled = true), ports.writes.last())
+        assertTrue(llm.seen.first().first().content.orEmpty().contains("wake_screen=true"))
     }
 
     @Test

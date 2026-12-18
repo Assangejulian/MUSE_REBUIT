@@ -5,6 +5,23 @@ data class ScreenImage(
     val note: String,
 )
 
+// Null means the caller omitted the field. Explicit false must survive partial updates.
+data class ScheduleChange(
+    val title: String? = null,
+    val prompt: String? = null,
+    val mode: String? = null,
+    val time: String? = null,
+    val repeat: String? = null,
+    val strategy: String? = null,
+    val wakeScreen: Boolean? = null,
+    val keepScreenOn: Boolean? = null,
+    val restoreScreen: Boolean? = null,
+    val waitMinutes: Int? = null,
+    val notifyOnFinish: Boolean? = null,
+    val retryOnFailure: Boolean? = null,
+    val enabled: Boolean? = null,
+)
+
 interface ActionPort {
     suspend fun openUrl(url: String): String
     suspend fun shareText(text: String): String
@@ -26,7 +43,7 @@ interface ActionPort {
     suspend fun ocrScreen(): String
     suspend fun seeScreen(): ScreenImage
     suspend fun floatWindow(state: String): String
-    suspend fun scheduleCreate(title: String, prompt: String, mode: String, `when`: String, repeat: String, strategy: String = "", wakeScreen: Boolean = false): String
+    suspend fun scheduleWrite(id: String?, change: ScheduleChange): String
     suspend fun scheduleList(): String
     suspend fun scheduleCancel(id: String): String
     suspend fun waitFor(text: String, pkg: String, minNodes: Int, ms: Int): String

@@ -9,6 +9,8 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.Base64
+import com.muse.agent.ScheduleChange
+import com.muse.agent.ScheduleSpec
 import com.muse.agent.ScreenImage
 import com.muse.agent.ActionPort
 import com.muse.agent.UrlBlocked
@@ -27,7 +29,12 @@ import com.muse.memory.SettingsStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import java.io.ByteArrayOutputStream
+import java.time.Instant
+import java.time.LocalTime
+import java.time.ZoneId
 import kotlin.math.min
 
 class AndroidActions(
@@ -339,80 +346,122 @@ class AndroidActions(
         }
     }
 
-    override suspend fun scheduleCreate(
-        title: String,
-        prompt: String,
-        mode: String,
-        `when`: String,
-        repeat: String,
-        strategy: String,
-        wakeScreen: Boolean,
-    ): String {
-        val policy = when (strategy.lowercase()) {
-            "remind" -> ScheduleStrategy.REMIND
-            "unlock" -> ScheduleStrategy.UNLOCK
-            "now" -> ScheduleStrategy.NOW
-            "" -> if (wakeScreen && mode == "task") ScheduleStrategy.NOW else defaultStrategy(mode)
-            else -> return "错误：不支持的执行策略。"
-        }
-        return saveSchedule(null, title, prompt, mode, `when`, repeat, ScheduleOptions(policy, wakeScreen = wakeScreen))
-    }
-
     suspend fun saveSchedule(
         id: String?, title: String, prompt: String, mode: String, time: String, repeat: String,
         options: ScheduleOptions = ScheduleOptions(defaultStrategy(mode)),
-    ): String {
+    ): String = scheduleWrite(id, ScheduleChange(
+        title, prompt, mode, time, repeat, options.strategy.name,
+        wakeScreen = options.wakeScreen && mode == "task" && options.strategy == ScheduleStrategy.NOW,
+        keepScreenOn = options.keepScreenOn, restoreScreen = options.restoreScreen,
+        notifyOnFinish = options.notifyOnFinish, retryOnFailure = options.retryOnFailure,
+        waitMinutes = options.waitMinutes, enabled = options.enabled,
+    ))
+
+    override suspend fun scheduleWrite(id: String?, change: ScheduleChange): String {
         val store = schedules ?: return "错误：定时存储不可用。"
         val clock = alarms ?: return "错误：闹钟不可用。"
-        val body = prompt.trim()
-        if (body.isEmpty()) return "错误：请填写任务内容。"
-        val name = title.trim().ifBlank { body.lineSequence().first().take(24) }
         val previous = if (id == null) null else store.get(id) ?: return "错误：任务已被删除。"
+        val body = (change.prompt ?: previous?.prompt).orEmpty().trim()
+        if (body.isEmpty()) return "错误：请填写任务内容。"
+        val name = (change.title ?: previous?.title).orEmpty().trim().ifBlank { body.lineSequence().first().take(24) }
+        val mode = change.mode?.lowercase() ?: previous?.mode ?: return "错误：请选择任务模式。"
+        if (mode != "task" && mode != "chat") return "错误：不支持的任务模式。"
+        val strategy = when (change.strategy?.lowercase()) {
+            null -> when {
+                change.wakeScreen == true -> ScheduleStrategy.NOW
+                previous?.mode == mode -> previous.strategy
+                else -> defaultStrategy(mode)
+            }
+            "remind" -> ScheduleStrategy.REMIND
+            "unlock" -> ScheduleStrategy.UNLOCK
+            "now" -> ScheduleStrategy.NOW
+            else -> return "错误：不支持的执行策略。"
+        }
+        val reminder = strategy == ScheduleStrategy.REMIND
+        val canWake = mode == "task" && strategy == ScheduleStrategy.NOW
+        if (!canWake && change.wakeScreen == true) return "错误：自动亮屏需要操作手机和到点立即执行。"
+        val wake = canWake && (change.wakeScreen ?: previous?.wakeScreen ?: false)
+        val wait = change.waitMinutes ?: previous?.waitMinutes ?: 90
+        if (wait !in listOf(15, 30, 90)) return "错误：等待时长仅支持 15、30 或 90 分钟。"
+        val enabled = change.enabled ?: previous?.enabled ?: true
+        val repeat = change.repeat ?: previous?.repeat ?: "once"
+        val resuming = enabled && previous?.enabled == false
+        val retime = previous == null || change.time != null || repeat != previous.repeat ||
+            (resuming && repeat != "once")
         val spec = try {
-            parseScheduleWhen(time, repeat)
+            if (!retime) {
+                // Preserve the exact date, seconds and pending unlock window on unrelated edits.
+                ScheduleSpec(previous.nextAt, previous.hour, previous.minute, previous.repeat)
+            } else {
+                val time = change.time ?: previous?.let { LocalTime.of(it.hour, it.minute).toString() }.orEmpty()
+                val whenText = if (previous?.repeat == "once" && repeat == "once" &&
+                    previous.nextAt > System.currentTimeMillis() && Regex("""\d{1,2}[:：]\d{2}""").matches(time.trim())) {
+                    val day = Instant.ofEpochMilli(previous.nextAt).atZone(ZoneId.systemDefault()).toLocalDate()
+                    "$day ${time.trim()}"
+                } else time
+                parseScheduleWhen(whenText, repeat)
+            }
         } catch (e: IllegalArgumentException) {
             return "错误：${e.message}"
         }
+        if (resuming && spec.nextAt <= System.currentTimeMillis()) return "错误：该任务已过期，请先设置新的时间。"
+        val waiting = enabled && !retime && previous?.waitingForUnlock == true &&
+            previous.strategy == strategy && previous.mode == mode && previous.wakeScreen == wake
         val job = ScheduleEntity(
             id = id ?: newScheduleId(),
             title = name,
             prompt = body,
-            mode = if (mode.equals("task", true) && options.strategy != ScheduleStrategy.REMIND) "task" else "chat",
-            strategy = options.strategy,
-            notifyOnFinish = options.notifyOnFinish,
-            retryOnFailure = options.retryOnFailure,
-            wakeScreen = options.wakeScreen && mode.equals("task", true) && options.strategy == ScheduleStrategy.NOW,
-            keepScreenOn = options.keepScreenOn,
-            restoreScreen = options.restoreScreen,
-            waitMinutes = options.waitMinutes.takeIf { it in listOf(15, 30, 90) } ?: 90,
+            mode = if (reminder) "chat" else mode,
+            strategy = strategy,
+            notifyOnFinish = reminder || (change.notifyOnFinish ?: previous?.notifyOnFinish ?: true),
+            retryOnFailure = !reminder && (change.retryOnFailure ?: previous?.retryOnFailure ?: false),
+            wakeScreen = wake,
+            keepScreenOn = change.keepScreenOn ?: previous?.keepScreenOn ?: true,
+            restoreScreen = change.restoreScreen ?: previous?.restoreScreen ?: true,
+            waitMinutes = wait,
             repeat = spec.repeat,
             hour = spec.hour,
             minute = spec.minute,
             nextAt = spec.nextAt,
-            enabled = true,
+            enabled = enabled,
+            waitingForUnlock = waiting,
             lastRunAt = previous?.lastRunAt ?: 0L,
-            lastStatus = previous?.takeUnless { it.waitingForUnlock }?.lastStatus.orEmpty(),
+            lastStatus = previous?.takeUnless { it.waitingForUnlock && !waiting }?.lastStatus.orEmpty(),
             lastSessionId = previous?.lastSessionId.orEmpty(),
             createdAt = previous?.createdAt ?: System.currentTimeMillis(),
         )
         if (previous == null) store.upsert(job)
         else if (!store.replaceIfCurrent(previous, job)) return "错误：任务已变更，请重试。"
         clock.set(job)
-        val exact = if (clock.canExact()) "" else " 精确闹钟未授权，可能会晚点响。去系统设置允许 Muse 精确闹钟。"
-        return "已写入定时 ${job.id}「$name」${scheduleRepeatLabel(spec.repeat)} ${formatScheduleInstant(spec.nextAt)} · ${job.executionLabel}。$exact"
+        val exact = if (!enabled || clock.canExact()) "" else " 精确闹钟未授权，可能会晚点响。"
+        return "已写入定时 ${job.id}「$name」${scheduleRepeatLabel(spec.repeat)} ${formatScheduleInstant(spec.nextAt)} · ${job.executionLabel}。$exact\n${job.settingsJson()}"
+    }
+
+    private fun ScheduleEntity.settingsJson() = buildJsonObject {
+        put("id", id)
+        put("enabled", enabled)
+        put("repeat", repeat)
+        put("when", LocalTime.of(hour, minute).toString())
+        put("next_at", Instant.ofEpochMilli(nextAt).atZone(ZoneId.systemDefault()).toString())
+        put("mode", mode)
+        put("strategy", strategy.name.lowercase())
+        put("wake_screen", wakeScreen)
+        put("keep_screen_on", keepScreenOn)
+        put("restore_screen", restoreScreen)
+        put("wait_minutes", waitMinutes)
+        put("notify_on_finish", notifyOnFinish)
+        put("retry_on_failure", retryOnFailure)
+        put("waiting_for_unlock", waitingForUnlock)
+        put("last_status", lastStatus)
+        put("title", title)
+        put("prompt", prompt)
     }
 
     override suspend fun scheduleList(): String {
         val store = schedules ?: return "错误：定时存储不可用。"
         val jobs = store.list()
         if (jobs.isEmpty()) return "定时清单是空的。"
-        return jobs.joinToString("\n") { job ->
-            val flag = if (job.enabled) "开" else "关"
-            val kind = scheduleRepeatLabel(job.repeat)
-            val next = if (job.nextAt > 0) formatScheduleInstant(job.nextAt) else "-"
-            val last = job.lastStatus.ifBlank { "-" }
-            "$flag $kind ${job.id} 「${job.title}」${job.executionLabel} 下次 $next 上次：$last"
-        }
+        return jobs.joinToString("\n") { it.settingsJson().toString() }
     }
 
     override suspend fun scheduleCancel(id: String): String {

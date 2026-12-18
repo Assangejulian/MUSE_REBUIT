@@ -74,12 +74,8 @@ class AgentRuntime(
         val prompt = when {
             config.reviewAmbiguous -> "You are Muse. Never request or reveal API keys. Answer normally in the user's language. Only if the latest request requires an action, call suggest_task once. Never claim an action was performed."
             tools.isEmpty() -> "You are Muse. Never request or reveal API keys. Answer in the user's language. This is a conversation. No actions or tools are available."
-            "schedule_task" in allowed && config.toolNames != null ->
-                "You are Muse. Only create a scheduled job for an explicit request. Ask if timing or intent is unclear. " +
-                    "For a simple reminder choose strategy=remind, mode=chat. For generated replies use mode=chat. " +
-                    "For tools or device actions use mode=task and strategy=unlock unless immediate execution was requested. " +
-                    "Describe what to do at execution time without repeating the schedule in the prompt. " +
-                    "Only confirm scheduling after the tool succeeds. Reply in the user's language. Never request or reveal API keys."
+            config.toolNames != null && allowed.any { it.startsWith("schedule_") } ->
+                "You are Muse. Use only the available tools. Reply in the user's language. Never request or reveal API keys.\n$SCHEDULE_PROMPT"
             config.toolNames != null -> "You are Muse. Use only the available tools when needed. Answer in the user's language. Never request or reveal API keys. Stop if the user's blocklist refuses an action."
             else -> SYSTEM_PROMPT
         }
@@ -281,15 +277,15 @@ class AgentRuntime(
                         if (shot.jpegBase64.isNotBlank()) lastSeeScreenImage = shot.jpegBase64
                         shot.note
                     }
-                    "schedule_task" -> actions.scheduleCreate(
-                        title = args.string("title"),
-                        prompt = args.string("prompt"),
-                        mode = args.string("mode").ifBlank { "chat" },
-                        `when` = args.string("when"),
-                        repeat = args.string("repeat").ifBlank { "once" },
-                        strategy = args.string("strategy"),
-                        wakeScreen = args.string("wake_screen").equals("true", true),
-                    )
+                    "schedule_task", "schedule_update" -> {
+                        val update = call.function.name == "schedule_update"
+                        val id = args.string("id").trim()
+                        require(!update || id.isNotEmpty()) { "修改定时任务需要提供 id。" }
+                        require(update || "id" !in args) { "修改已有任务请使用 schedule_update。" }
+                        val change = args.scheduleChange()
+                        require(change != ScheduleChange()) { "请指定要修改的设置。" }
+                        actions.scheduleWrite(id.takeIf { update }, change)
+                    }
                     "schedule_list" -> actions.scheduleList()
                     "schedule_cancel" -> {
                         val id = args.string("id")
@@ -375,6 +371,25 @@ private fun JsonObject.string(key: String): String =
 private fun JsonObject.int(key: String): Int? {
     val primitive = this[key]?.jsonPrimitive ?: return null
     return primitive.intOrNull ?: primitive.contentOrNull?.toIntOrNull()
+}
+
+private fun JsonObject.scheduleChange(): ScheduleChange {
+    fun field(name: String) = if (name in this) {
+        requireNotNull(get(name)?.jsonPrimitive?.contentOrNull) { "$name 不能为空。" }
+    } else null
+    fun flag(name: String) = field(name)?.let {
+        requireNotNull(it.lowercase().toBooleanStrictOrNull()) { "$name 必须为 true 或 false。" }
+    }
+    return ScheduleChange(
+        title = field("title"), prompt = field("prompt"), mode = field("mode"),
+        time = field("when"), repeat = field("repeat"), strategy = field("strategy"),
+        wakeScreen = flag("wake_screen"), keepScreenOn = flag("keep_screen_on"),
+        restoreScreen = flag("restore_screen"), notifyOnFinish = flag("notify_on_finish"),
+        retryOnFailure = flag("retry_on_failure"), enabled = flag("enabled"),
+        waitMinutes = field("wait_minutes")?.let {
+            requireNotNull(it.toIntOrNull()?.takeIf { n -> n in listOf(15, 30, 90) }) { "等待时长仅支持 15、30 或 90 分钟。" }
+        },
+    )
 }
 
 private fun clip(text: String): String =

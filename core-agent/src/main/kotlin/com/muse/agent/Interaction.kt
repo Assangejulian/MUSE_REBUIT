@@ -26,10 +26,19 @@ private object IntentPreview {
     )
     private val schedule = Regex(
         """^(?:(?:请|麻烦)你?)?(?:帮我|给我)?(?:设置定时任务|新建定时任务|创建定时任务|定时|提醒我|""" +
-            """(?:(?:每天|每个工作日|工作日|今天|明天|今晚|明早)(?:早上|早晨|中午|下午|晚上)?|早上|中午|下午|晚上)\s*[0-9一二三四五六七八九十两]+[点:：时]|""" +
+            """(?:(?:每天|每个工作日|工作日|今天|明天|今晚|明早)(?:早上|早晨|中午|下午|晚上)?|早上|中午|下午|晚上)\s*[0-9一二三四五六七八九十两]+\s*[点:：时]|""" +
             """\d+\s*(?:分钟|小时)后(?:提醒我|帮我|打开|执行|运行)).+""",
     )
     private val scheduleList = Regex("""^(?:查看|列出|看看|显示|查询|我的)?(?:我的)?定时任务(?:清单|列表|有哪些)?[?？]?$""")
+    private val scheduleTarget = """(?:定时任务|定时提醒|定时|任务|提醒|s[0-9a-f]{8})"""
+    private val request = """^(?:(?:请|麻烦)你?)?(?:帮我|给我)?"""
+    private val editSchedule = Regex(
+        request + """(?:(?:暂停|停用|启用|恢复|修改|调整|更新|更改).*$scheduleTarget.*|(?:把|将).*$scheduleTarget.*(?:改为|改成|改到|改一下|调到|设为|暂停|恢复|启用|停用).*)$""",
+    )
+    private val deleteSchedule = Regex(request + """(?:删除|移除).*$scheduleTarget(?:[「“].+[」”])?$""")
+    private val settingPhrase = Regex(
+        """(?:如果)?(?:首次)?(?:请求)?失败(?:后|了)?(?:再)?重试|(?:不要|不用|无需|别)(?:再)?(?:通知|重试|自动亮屏|亮屏|保持亮屏|熄屏)|(?:如果)?(?:有密码|有锁屏密码|设置了密码)(?:就)?等""",
+    )
     private val localAction = Regex("""^(?:(?:麻烦|请)你?)?(?:帮我|替我|给我)?(记住|保存笔记|记笔记|搜索|搜一下).+""")
     private val discussion = Regex(
         """怎么|如何|为什么|为啥|怎样|能否|是否可以|可不可以|教程|教我|请问|解释|告诉我|分析一下|""" +
@@ -63,13 +72,18 @@ private object IntentPreview {
 
     fun classify(raw: String): MessagePlan {
         val value = raw.trimEnd(' ', '。', '.', '!', '！')
+        if (value.isBlank() || value.length > 160) return review
+        val editing = editSchedule.matches(value)
+        val creating = schedule.matches(value)
+        val intent = if (editing || creating) settingPhrase.replace(value, "") else value
         return when {
-            value.isBlank() || value.length > 160 -> review
             scheduleList.matches(value) -> MessagePlan(ChatMode.TASK, listOf("schedule_list"))
             status.matches(value) -> MessagePlan(ChatMode.TASK, listOf("device_status"))
             inspection.matches(value) -> task
-            discussion.containsMatchIn(value) || question.containsMatchIn(value) -> chat
-            schedule.matches(value) && !value.contains('\n') ->
+            discussion.containsMatchIn(intent) || question.containsMatchIn(value) -> chat
+            deleteSchedule.matches(value) -> MessagePlan(ChatMode.TASK, listOf("schedule_list", "schedule_cancel"))
+            editing -> MessagePlan(ChatMode.TASK, listOf("schedule_list", "schedule_update"))
+            creating ->
                 MessagePlan(ChatMode.TASK, listOf("schedule_task", "schedule_list", "device_status"))
             quotedOrCompound.containsMatchIn(value) -> review
             else -> when (localAction.matchEntire(value)?.groupValues?.get(1)) {

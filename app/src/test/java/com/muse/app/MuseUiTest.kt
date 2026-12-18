@@ -16,6 +16,8 @@ import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import com.muse.agent.ChatMode
@@ -161,6 +163,66 @@ class MuseUiTest {
         assertEquals("abc", deleted)
     }
 
+    @Test fun chatCardUpdatesAndDeletesTheSavedJob() {
+        val sample = ScheduleEntity("s12345678", "抖音极速版领金币", "打开抖音极速版，领取金币。", "task", "daily",
+            12, 0, 1800000000000, true, 0, "", "", 1797553800000,
+            strategy = com.muse.memory.ScheduleStrategy.NOW, wakeScreen = true, waitMinutes = 30)
+        val result = UiTool("schedule_task", "{}", "已写入定时 ${sample.id}「${sample.title}」每天 12:00", done = true)
+        val state = mutableStateOf(ChatUiState(schedules = listOf(sample), schedulesLoaded = true, messages = listOf(
+            UiMessage("u", "user", "每天中午12点自动亮屏，帮我打开抖音极速版领金币，领完再熄屏"),
+            UiMessage("a", "assistant", "已设置。遇到安全锁时，我会等你解锁。", tools = listOf(result)),
+        )))
+        val theme = mutableStateOf(MuseThemeMode.ClaudeLight)
+        compose.setContent {
+            MuseTheme(mode = theme.value) {
+                ChatScreen(
+                    state = state.value, onInput = {}, onSend = { error("No chat request expected") },
+                    onStop = {}, onNewSession = {}, onOpenSessions = {}, onOpenSettings = {}, onToggleModel = {},
+                    onSaveSchedule = { id, title, _, _, time, _, options ->
+                        assertEquals(sample.id, id)
+                        assertEquals("12:00", time)
+                        assertEquals(30, options.waitMinutes)
+                        val job = state.value.schedules.single()
+                        state.value = state.value.copy(schedules = listOf(job.copy(title = title)))
+                        "OK"
+                    },
+                    onToggleSchedule = { id, enabled ->
+                        assertEquals(sample.id, id)
+                        val job = state.value.schedules.single()
+                        state.value = state.value.copy(schedules = listOf(job.copy(enabled = enabled)))
+                    },
+                    onDeleteSchedule = { id ->
+                        assertEquals(sample.id, id)
+                        state.value = state.value.copy(schedules = emptyList())
+                    },
+                )
+            }
+        }
+        compose.onNodeWithText("12:00").assertIsDisplayed()
+        compose.onNodeWithText("写入定时  ＋").assertDoesNotExist()
+        capture("chat-schedule-light")
+        compose.runOnIdle { theme.value = MuseThemeMode.ClaudeDark }
+        compose.onNodeWithContentDescription("展开任务详情").performClick()
+        compose.onNodeWithText("最多等 30 分钟", substring = true).assertIsDisplayed()
+        capture("chat-schedule-dark")
+        compose.onNodeWithText("暂停").performClick()
+        compose.onNodeWithText("已暂停").assertIsDisplayed()
+        compose.onNodeWithText("修改").performClick()
+        compose.onNodeWithText("编辑定时任务").assertIsDisplayed()
+        compose.onAllNodes(hasSetTextAction())[0].performTextReplacement("午间任务")
+        compose.onNodeWithText("保存").performClick()
+        compose.onNodeWithText("午间任务").assertIsDisplayed()
+        compose.onNodeWithText("恢复").performClick()
+        compose.onNodeWithText("已启用").assertIsDisplayed()
+        compose.onNodeWithText("删除").performClick()
+        compose.onNodeWithText("取消").performClick()
+        compose.onNodeWithText("删除").performClick()
+        compose.onNodeWithText("删除「午间任务」？").assertIsDisplayed()
+        compose.onAllNodesWithText("删除")[1].performClick()
+        compose.onNodeWithText("定时任务已删除").assertIsDisplayed()
+        compose.onNodeWithText("修改").assertDoesNotExist()
+    }
+
     @Test fun modesAndSamplesChangeTheDraftWithoutSending() {
         val state = mutableStateOf(ChatUiState())
         val theme = mutableStateOf(MuseThemeMode.ClaudeLight)
@@ -168,7 +230,9 @@ class MuseUiTest {
         compose.setContent {
             MuseTheme(mode = theme.value) {
                 ChatScreen(
-                    state.value, onInput = { state.value = state.value.copy(input = it) },
+                    onSaveSchedule = { _, _, _, _, _, _, _ -> error("Unexpected edit") },
+                    onToggleSchedule = { _, _ -> error("Unexpected toggle") }, onDeleteSchedule = { error("Unexpected deletion") },
+                    state = state.value, onInput = { state.value = state.value.copy(input = it) },
                     onSend = { sends++ }, onStop = {}, onNewSession = {}, onOpenSessions = {},
                     onOpenSettings = {}, onToggleModel = {}, onSetMode = { state.value = state.value.copy(mode = it) },
                     onPause = { state.value = state.value.copy(progress = TaskProgress(paused = true)) },
@@ -205,7 +269,9 @@ class MuseUiTest {
         compose.setContent {
             MuseTheme {
                 ChatScreen(
-                    ChatUiState(suggestion = "再试一次", messages = listOf(
+                    onSaveSchedule = { _, _, _, _, _, _, _ -> error("Unexpected edit") },
+                    onToggleSchedule = { _, _ -> error("Unexpected toggle") }, onDeleteSchedule = { error("Unexpected deletion") },
+                    state = ChatUiState(suggestion = "再试一次", messages = listOf(
                         UiMessage("u", "user", "再试一次"), UiMessage("a", "assistant", "这可能需要切换到任务模式。"),
                     )), onInput = {}, onSend = { error("Review must not send") }, onStop = {},
                     onNewSession = {}, onOpenSessions = {}, onOpenSettings = {}, onToggleModel = {},

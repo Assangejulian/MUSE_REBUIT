@@ -30,6 +30,7 @@ data class ScheduleOptions(
     val keepScreenOn: Boolean = true,
     val restoreScreen: Boolean = true,
     val waitMinutes: Int = 90,
+    val enabled: Boolean? = null,
 )
 
 internal fun defaultStrategy(mode: String) =

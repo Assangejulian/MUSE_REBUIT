@@ -6,7 +6,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.muse.agent.ChatMode
 import com.muse.agent.planMessage
-import com.muse.agent.nextAfterRun
+import com.muse.agent.ScheduleChange
 import com.muse.agent.AgentConfig
 import com.muse.agent.AgentEvent
 import com.muse.agent.UiSafety
@@ -37,6 +37,13 @@ data class UiTool(
     val done: Boolean = false,
     val ok: Boolean = true,
 )
+
+// Only a successful tool result persisted by the runtime can attach a live job.
+private val scheduleResult = Regex("""^已写入定时 (s[0-9a-f]{8})「""")
+internal val UiTool.savedScheduleId: String?
+    get() = if (done && ok && (name == "schedule_task" || name == "schedule_update")) {
+        scheduleResult.find(result)?.groupValues?.get(1)
+    } else null
 
 data class UiMessage(
     val id: String,
@@ -77,6 +84,7 @@ data class ChatUiState(
     val overlayReady: Boolean = false,
     val extraTools: Set<String> = emptySet(),
     val schedules: List<ScheduleEntity> = emptyList(),
+    val schedulesLoaded: Boolean = false,
     val exactAlarm: Boolean = true,
     val scheduleReceipt: ScheduleReceipt? = null,
 )
@@ -118,6 +126,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 _state.update {
                     it.copy(
                         schedules = list,
+                        schedulesLoaded = true,
                         exactAlarm = graph.alarms.canExact(),
                         scheduleReceipt = receiptOf(list),
                     )
@@ -137,14 +146,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setScheduleEnabled(id: String, enabled: Boolean) {
         viewModelScope.launch {
-            val job = graph.schedules.get(id) ?: return@launch
-            val time = if (enabled) {
-                nextAfterRun(job.repeat, job.hour, job.minute) ?: job.nextAt
-            } else job.nextAt
-            if (enabled && time <= System.currentTimeMillis()) return@launch
-            val next = job.copy(enabled = enabled, nextAt = time, waitingForUnlock = false,
-                lastStatus = if (job.waitingForUnlock) "已暂停" else job.lastStatus)
-            if (graph.schedules.replaceIfCurrent(job, next)) graph.alarms.set(next)
+            graph.actions.scheduleWrite(id, ScheduleChange(enabled = enabled))
         }
     }
 
