@@ -38,6 +38,11 @@ class MainActivity : ComponentActivity(), TaskHost {
     private var memoryReplaceOnImport = false
     private var openSchedules by mutableStateOf(false)
 
+    override fun onUserInteraction() {
+        super.onUserInteraction()
+        MuseAccessibilityService.instance?.screenRestore?.cancel()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         if (intent.action == AgentService.OPEN_SCHEDULES) openSchedules = true

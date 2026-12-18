@@ -10,10 +10,11 @@ data class TaskProgress(val label: String = "正在准备", val step: Int = 0, v
 // The scheduler and chat use the same controls, scoped to the owner of the task mutex.
 internal class TaskControl(
     private val app: MuseApplication,
+    keepScreenOn: Boolean = true,
     private val onProgress: (TaskProgress) -> Unit = {},
 ) {
     val paused = MutableStateFlow(false)
-    private val screen = TaskScreen(app)
+    private val screen = TaskScreen(app, keepScreenOn)
     val screenInterrupted get() = screen.interrupted
     fun requireScreen() = screen.checkReady()
     private val overlay = app.graph.overlay
@@ -29,6 +30,7 @@ internal class TaskControl(
     }
 
     fun toggle() {
+        MuseAccessibilityService.instance?.screenRestore?.cancel()
         if (paused.value) {
             try {
                 screen.hold()

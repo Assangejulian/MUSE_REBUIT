@@ -73,6 +73,9 @@ class ScheduleHostTest {
             jobs.values.forEach {
                 assertTrue(it.enabled && it.notifyOnFinish && !it.waitingForUnlock && !it.retryOnFailure)
                 assertEquals("history", it.lastSessionId)
+                assertFalse(it.wakeScreen)
+                assertTrue(it.keepScreenOn && it.restoreScreen)
+                assertEquals(90, it.waitMinutes)
             }
         } finally {
             upgraded.close()
@@ -144,6 +147,99 @@ class ScheduleHostTest {
         val next = store.get(job.id)!!
         assertTrue(next.enabled && next.nextAt > now && !next.waitingForUnlock)
         assertTrue(next.lastStatus.contains("超时"))
+    }
+
+    @Test fun onlyImmediateOptedInDeviceTasksMayWake() {
+        val scheduled = job.copy(mode = "task", strategy = ScheduleStrategy.NOW, wakeScreen = true)
+        val asleep = DisplayState(interactive = false, locked = false, secure = false)
+        assertEquals(ScreenPlan.WAKE, scheduled.screenPlan(asleep))
+        assertEquals(ScreenPlan.WAKE, scheduled.screenPlan(asleep.copy(locked = true)))
+        assertEquals(ScreenPlan.RUN, scheduled.screenPlan(asleep.copy(interactive = true)))
+        assertEquals(ScreenPlan.WAIT, scheduled.screenPlan(asleep.copy(secure = true)))
+        assertEquals(ScreenPlan.WAIT, scheduled.screenPlan(asleep.copy(interactive = true, locked = true, secure = true)))
+        assertEquals(ScreenPlan.WAIT, scheduled.copy(waitingForUnlock = true).screenPlan(asleep))
+        assertEquals(ScreenPlan.WAIT, scheduled.copy(strategy = ScheduleStrategy.UNLOCK).screenPlan(asleep))
+        assertEquals(ScreenPlan.SKIP, scheduled.copy(wakeScreen = false).screenPlan(asleep))
+        assertEquals(ScreenPlan.RUN, scheduled.copy(strategy = ScheduleStrategy.REMIND).screenPlan(asleep))
+        assertEquals(ScreenPlan.RUN, scheduled.copy(mode = "chat").screenPlan(asleep))
+    }
+
+    @Test fun secureDeviceNeverStartsWakeActivityAndOnlyRunsAfterUnlock() = runBlocking {
+        setScreen(false, true)
+        keyguard.setIsDeviceSecure(true)
+        val host = graph.scheduleHost
+        val scheduled = job.copy(mode = "task", strategy = ScheduleStrategy.NOW, wakeScreen = true)
+        graph.schedules.upsert(scheduled)
+        host.receiveAlarm(job.id).join()
+        assertTrue(graph.schedules.get(job.id)!!.waitingForUnlock)
+        assertFalse(WakeRequest().launch(app))
+        assertEquals(null, shadowOf(app).nextStartedService)
+        assertEquals(null, shadowOf(app).nextStartedActivity)
+        setScreen(true, true)
+        host.onUnlock().join()
+        host.fire(job.id).join()
+        assertTrue(graph.schedules.get(job.id)!!.waitingForUnlock)
+        setScreen(true, false)
+        host.onUnlock().join()
+        host.fire(job.id).join()
+        val done = graph.schedules.get(job.id)!!
+        assertFalse(done.enabled || done.waitingForUnlock)
+        assertEquals("没有 API Key", done.lastStatus)
+    }
+
+    @Test fun expiredWakeWaitIsMeasuredFromOriginalAlarm() = runBlocking {
+        setScreen(false, true)
+        val scheduled = job.copy(mode = "task", strategy = ScheduleStrategy.NOW, wakeScreen = true,
+            nextAt = now - 16 * 60_000, waitingForUnlock = true, waitMinutes = 15)
+        graph.schedules.upsert(scheduled)
+        graph.scheduleHost.resync()
+        val done = graph.schedules.get(job.id)!!
+        assertFalse(done.enabled || done.waitingForUnlock)
+        assertTrue(done.lastStatus.contains("超时"))
+        graph.schedules.upsert(scheduled.copy(waitMinutes = 30))
+        graph.scheduleHost.resync()
+        assertTrue(graph.schedules.get(job.id)!!.waitingForUnlock)
+    }
+
+    @Test fun perScheduleScreenOptionsSurviveStorageAndEdits() = runBlocking {
+        val options = ScheduleOptions(ScheduleStrategy.NOW, wakeScreen = true,
+            keepScreenOn = false, restoreScreen = false, waitMinutes = 30)
+        graph.actions.saveSchedule(null, "计算器", "打开计算器", "task", "12:00", "daily", options)
+        val saved = graph.schedules.list().single()
+        assertTrue(saved.wakeScreen)
+        assertFalse(saved.restoreScreen || saved.keepScreenOn)
+        assertEquals(30, saved.waitMinutes)
+        graph.actions.saveSchedule(saved.id, "提醒", "喝水", "chat", "12:00", "daily", options)
+        assertFalse(graph.schedules.get(saved.id)!!.wakeScreen)
+    }
+
+    @Test fun userTakeoverOrSecurityChangePermanentlyVetoesRestoration() {
+        val ownership = ScreenOwnership()
+        val ready = DisplayState(true, false, false)
+        ownership.acquired(startedDark = false, restore = true)
+        assertFalse(ownership.mayRestore(ready))
+        ownership.acquired(startedDark = true, restore = false)
+        assertFalse(ownership.mayRestore(ready))
+        ownership.acquired(startedDark = true, restore = true)
+        assertTrue(ownership.mayRestore(ready))
+        assertFalse(ownership.mayRestore(ready.copy(secure = true)))
+        assertFalse(ownership.mayRestore(ready.copy(locked = true)))
+        assertFalse(ownership.mayRestore(ready.copy(interactive = false)))
+        ownership.userInput()
+        assertFalse(ownership.mayRestore(ready))
+    }
+
+    @Test fun taskMayRunWithoutHoldingTheScreenOn() {
+        setScreen(true, false)
+        val before = ShadowPowerManager.getLatestWakeLock()
+        val task = TaskScreen(app, keepScreenOn = false)
+        try {
+            task.start {}
+            task.checkReady()
+            assertEquals(before, ShadowPowerManager.getLatestWakeLock())
+        } finally {
+            task.close()
+        }
     }
 
     @Test fun immediateSkipsLockedDeviceButChatCanRunWithoutScreen() = runBlocking {

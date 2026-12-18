@@ -75,6 +75,7 @@ class FakePorts : MemoryPort, NotePort, DevicePort, HttpPort, SearchPort, Action
         `when`: String,
         repeat: String,
         strategy: String,
+        wakeScreen: Boolean,
     ): String = "sched:$title:$strategy"
     override suspend fun scheduleList(): String = "(empty)"
     override suspend fun scheduleCancel(id: String): String = "cancel:$id"

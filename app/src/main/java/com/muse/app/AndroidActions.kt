@@ -346,15 +346,16 @@ class AndroidActions(
         `when`: String,
         repeat: String,
         strategy: String,
+        wakeScreen: Boolean,
     ): String {
         val policy = when (strategy.lowercase()) {
             "remind" -> ScheduleStrategy.REMIND
             "unlock" -> ScheduleStrategy.UNLOCK
             "now" -> ScheduleStrategy.NOW
-            "" -> defaultStrategy(mode)
+            "" -> if (wakeScreen && mode == "task") ScheduleStrategy.NOW else defaultStrategy(mode)
             else -> return "错误：不支持的执行策略。"
         }
-        return saveSchedule(null, title, prompt, mode, `when`, repeat, ScheduleOptions(policy))
+        return saveSchedule(null, title, prompt, mode, `when`, repeat, ScheduleOptions(policy, wakeScreen = wakeScreen))
     }
 
     suspend fun saveSchedule(
@@ -380,6 +381,10 @@ class AndroidActions(
             strategy = options.strategy,
             notifyOnFinish = options.notifyOnFinish,
             retryOnFailure = options.retryOnFailure,
+            wakeScreen = options.wakeScreen && mode.equals("task", true) && options.strategy == ScheduleStrategy.NOW,
+            keepScreenOn = options.keepScreenOn,
+            restoreScreen = options.restoreScreen,
+            waitMinutes = options.waitMinutes.takeIf { it in listOf(15, 30, 90) } ?: 90,
             repeat = spec.repeat,
             hour = spec.hour,
             minute = spec.minute,
@@ -394,7 +399,7 @@ class AndroidActions(
         else if (!store.replaceIfCurrent(previous, job)) return "错误：任务已变更，请重试。"
         clock.set(job)
         val exact = if (clock.canExact()) "" else " 精确闹钟未授权，可能会晚点响。去系统设置允许 Muse 精确闹钟。"
-        return "已写入定时 ${job.id}「$name」${scheduleRepeatLabel(spec.repeat)} ${formatScheduleInstant(spec.nextAt)} · ${job.strategy.label}。$exact"
+        return "已写入定时 ${job.id}「$name」${scheduleRepeatLabel(spec.repeat)} ${formatScheduleInstant(spec.nextAt)} · ${job.executionLabel}。$exact"
     }
 
     override suspend fun scheduleList(): String {
@@ -406,7 +411,7 @@ class AndroidActions(
             val kind = scheduleRepeatLabel(job.repeat)
             val next = if (job.nextAt > 0) formatScheduleInstant(job.nextAt) else "-"
             val last = job.lastStatus.ifBlank { "-" }
-            "$flag $kind ${job.id} 「${job.title}」${job.strategy.label} 下次 $next 上次：$last"
+            "$flag $kind ${job.id} 「${job.title}」${job.executionLabel} 下次 $next 上次：$last"
         }
     }
 

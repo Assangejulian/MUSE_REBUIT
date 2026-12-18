@@ -12,4 +12,7 @@
     <string name="agent_overlay_status">第 %1$d 步 · %2$02d:%3$02d</string>
     <string name="agent_overlay_close">关闭悬浮窗</string>
     <string name="agent_overlay_idle">Muse，点按展开，长按关闭</string>
+    <string name="schedule_waking">Muse · 正在准备定时任务</string>
+    <string name="schedule_restore">完成后熄屏  ·  取消</string>
+    <string name="schedule_cancel_restore">取消本次自动熄屏</string>
 </resources>

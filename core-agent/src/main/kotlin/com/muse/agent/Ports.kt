@@ -181,9 +181,13 @@ fun museToolDefinitions(): List<ToolDefinition> = listOf(
                 buildJsonObject { put("type", "string"); put("description", "08:00, today 14:32, 2026-08-15 14:32, or 30分钟后") }
             })
             put("strategy", buildEnumProp(
-                "remind = local notification only. unlock = wait for an interactive unlocked phone, default for device tasks. now = run at the scheduled time, skip locked device actions.",
+                "remind = local notification only. unlock = wait for an interactive unlocked phone, default for device tasks. now = run at the scheduled time. Secure locks always require the user.",
                 listOf("remind", "unlock", "now"),
             ))
+            put("wake_screen", buildJsonObject {
+                put("type", "boolean")
+                put("description", "Only when explicitly asked to wake the screen for a timed device task. Use mode=task and strategy=now. Requires a non-secure device.")
+            })
             put("repeat", buildEnumProp("once, daily or Monday to Friday", listOf("once", "daily", "weekdays")))
         },
         required = listOf("title", "prompt", "mode", "when"),

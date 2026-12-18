@@ -26,7 +26,7 @@ interface ActionPort {
     suspend fun ocrScreen(): String
     suspend fun seeScreen(): ScreenImage
     suspend fun floatWindow(state: String): String
-    suspend fun scheduleCreate(title: String, prompt: String, mode: String, `when`: String, repeat: String, strategy: String = ""): String
+    suspend fun scheduleCreate(title: String, prompt: String, mode: String, `when`: String, repeat: String, strategy: String = "", wakeScreen: Boolean = false): String
     suspend fun scheduleList(): String
     suspend fun scheduleCancel(id: String): String
     suspend fun waitFor(text: String, pkg: String, minNodes: Int, ms: Int): String

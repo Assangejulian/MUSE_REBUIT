@@ -288,6 +288,7 @@ class AgentRuntime(
                         `when` = args.string("when"),
                         repeat = args.string("repeat").ifBlank { "once" },
                         strategy = args.string("strategy"),
+                        wakeScreen = args.string("wake_screen").equals("true", true),
                     )
                     "schedule_list" -> actions.scheduleList()
                     "schedule_cancel" -> {

@@ -25,6 +25,11 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 
 class MuseAccessibilityService : AccessibilityService() {
+    internal var screenRestore: ScreenRestore? = null
+    private var gestureDeadline = 0L
+    internal val dispatchingGesture: Boolean
+        get() = android.os.SystemClock.uptimeMillis() < gestureDeadline
+
     @Volatile
     private var last: UiSnapshot? = null
 
@@ -37,6 +42,7 @@ class MuseAccessibilityService : AccessibilityService() {
     override fun onInterrupt() = Unit
 
     override fun onUnbind(intent: android.content.Intent?): Boolean {
+        screenRestore?.cancel()
         if (instance === this) instance = null
         return super.onUnbind(intent)
     }
@@ -264,20 +270,27 @@ class MuseAccessibilityService : AccessibilityService() {
         val desc = GestureDescription.Builder().addStroke(stroke).build()
         val done = CompletableDeferred<Boolean>()
         onMain {
+            gestureDeadline = android.os.SystemClock.uptimeMillis() + duration + 200L
             val ok = dispatchGesture(
                 desc,
                 object : GestureResultCallback() {
                     override fun onCompleted(gestureDescription: GestureDescription?) {
+                        gestureDeadline = 0L
                         done.complete(true)
                     }
 
                     override fun onCancelled(gestureDescription: GestureDescription?) {
+                        gestureDeadline = 0L
+                        screenRestore?.cancel()
                         done.complete(false)
                     }
                 },
                 null,
             )
-            if (!ok) done.complete(false)
+            if (!ok) {
+                gestureDeadline = 0L
+                done.complete(false)
+            }
         }
         return if (withTimeout(3_000) { done.await() }) "已手势 ($x1,$y1)->($x2,$y2)" else "错误：手势失败"
     }

@@ -26,6 +26,10 @@ data class ScheduleOptions(
     val strategy: ScheduleStrategy,
     val notifyOnFinish: Boolean = true,
     val retryOnFailure: Boolean = false,
+    val wakeScreen: Boolean = false,
+    val keepScreenOn: Boolean = true,
+    val restoreScreen: Boolean = true,
+    val waitMinutes: Int = 90,
 )
 
 internal fun defaultStrategy(mode: String) =
@@ -37,6 +41,14 @@ internal val ScheduleStrategy.label: String
         ScheduleStrategy.UNLOCK -> "解锁后执行"
         ScheduleStrategy.NOW -> "到点立即执行"
     }
+
+internal val ScheduleEntity.executionLabel: String
+    get() = if (mode == "task" && strategy == ScheduleStrategy.NOW && wakeScreen) "到点自动亮屏" else strategy.label
+
+internal val ScheduleEntity.graceMs: Long
+    get() = if (strategy == ScheduleStrategy.UNLOCK || mode == "task") {
+        waitMinutes.coerceIn(1, 90) * 60_000L
+    } else 90 * 60_000L
 
 class ScheduleHost(
     private val app: Application,
@@ -91,7 +103,7 @@ class ScheduleHost(
             if (clockChanged && job.repeat != "once" && !job.waitingForUnlock) {
                 val next = nextAfterRun(job.repeat, job.hour, job.minute)
                 if (next != null) replace(job, job.copy(nextAt = next))
-            } else if (job.nextAt in 1 until now - GRACE_MS) {
+            } else if (job.nextAt in 1 until now - job.graceMs) {
                 expire(job, now)
             } else {
                 graph.alarms.set(job)
@@ -106,8 +118,17 @@ class ScheduleHost(
     }
 
     private suspend fun expire(job: ScheduleEntity, now: Long) {
-        val status = if (job.waitingForUnlock) "等待解锁超时，已跳过" else "错过（超过 90 分钟）"
+        val status = if (job.waitingForUnlock) "等待解锁超时，已跳过" else "错过（超过 ${job.graceMs / 60_000L} 分钟）"
         replace(job, after(job, now, status))
+    }
+
+    private suspend fun waitForUser(job: ScheduleEntity, status: String = "等待解锁") {
+        if (job.waitingForUnlock) {
+            graph.alarms.set(job)
+        } else {
+            replace(job, job.copy(waitingForUnlock = true, lastStatus = status,
+                lastSessionId = "", lastRunAt = System.currentTimeMillis()))
+        }
     }
 
     private suspend fun runJob(id: String, dispatchOnly: Boolean = false) {
@@ -118,7 +139,7 @@ class ScheduleHost(
             graph.alarms.set(job)
             return
         }
-        if (now - job.nextAt > GRACE_MS) {
+        if (now - job.nextAt > job.graceMs) {
             expire(job, now)
             return
         }
@@ -131,39 +152,53 @@ class ScheduleHost(
             }
             return
         }
-        if (!app.screenReady()) {
-            if (job.strategy == ScheduleStrategy.UNLOCK) {
-                if (job.waitingForUnlock) {
-                    graph.alarms.set(job)
-                } else {
-                    replace(job, job.copy(waitingForUnlock = true, lastStatus = "等待解锁",
-                        lastSessionId = "", lastRunAt = now))
-                }
-                return
-            }
-            if (job.mode == "task") {
-                val skipped = after(job, now, "屏幕关闭或锁定，已跳过")
+        val plan = job.screenPlan(app.displayState())
+        when (plan) {
+            ScreenPlan.WAIT -> return waitForUser(job)
+            ScreenPlan.SKIP -> {
+                val skipped = after(job, now, "屏幕关闭，已跳过")
                 if (replace(job, skipped) && job.notifyOnFinish) {
                     AgentService.notifyResult(app, job.id, job.title, skipped.lastStatus)
                 }
                 return
             }
+            ScreenPlan.RUN, ScreenPlan.WAKE -> Unit
         }
         if (dispatchOnly) {
             AgentService.runSchedule(app, id)
             return
         }
         if (!mutex.tryLock()) {
-            val deferred = job.copy(waitingForUnlock = false, lastStatus = "有任务在跑，顺延 3 分钟",
+            val deferred = job.copy(lastStatus = "有任务在跑，顺延 3 分钟",
                 lastSessionId = "", lastRunAt = now)
             if (graph.schedules.replaceIfCurrent(job, deferred)) graph.alarms.set(deferred, now + 3 * 60_000)
             return
         }
-        // Claim this occurrence before invoking the model.
+        var restore: ScreenRestore? = null
+        var cancelled = false
         val claimed = after(job, now, "执行中")
         try {
-            if (!replace(job, claimed)) return
             val settings = graph.settings.current()
+            if (plan == ScreenPlan.WAKE && settings.keyForModel().isNotBlank()) {
+                if (graph.schedules.get(id) != job) return
+                val ready = withContext(Dispatchers.Main.immediate) {
+                    val request = WakeRequest()
+                    if (!request.launch(app)) return@withContext false
+                    restore = ScreenRestore.begin(request, job.restoreScreen)
+                    true
+                }
+                if (!ready || !app.screenReady()) {
+                    return waitForUser(job, "未能自动亮屏，等待解锁")
+                }
+            }
+            if (System.currentTimeMillis() - job.nextAt > job.graceMs) {
+                return expire(job, System.currentTimeMillis())
+            }
+            if (job.mode == "task" && settings.keyForModel().isNotBlank() && !app.screenReady()) {
+                return waitForUser(job)
+            }
+            // Recheck the entire record after waking. Edits and deletions win.
+            if (!replace(job, claimed)) return
             if (settings.keyForModel().isBlank()) {
                 finish(claimed, "没有 API Key")
                 return
@@ -181,7 +216,7 @@ class ScheduleHost(
             graph.sessions.saveMessage(session.id, ChatMessage(role = "user", content = userText))
             graph.sessions.rename(session.id, "定时 · ${job.title}".take(24))
             if (task) UiSafety.load(graph.blocklist.read())
-            val control = if (task) TaskControl(app as MuseApplication) else null
+            val control = if (task) TaskControl(app as MuseApplication, keepScreenOn = job.keepScreenOn) else null
             val owner = currentCoroutineContext().job
             var status = "已执行"
             try {
@@ -224,11 +259,18 @@ class ScheduleHost(
                 withContext(NonCancellable + Dispatchers.Main.immediate) { control?.finish() }
             }
         } catch (cancel: CancellationException) {
+            cancelled = true
             throw cancel
         } catch (t: Throwable) {
             finish(claimed, "失败：${t.message ?: t::class.java.simpleName}")
         } finally {
-            mutex.unlock()
+            try {
+                if (restore != null) withContext(NonCancellable + Dispatchers.Main.immediate) {
+                    restore?.finish(!cancelled)
+                }
+            } finally {
+                mutex.unlock()
+            }
         }
     }
 
@@ -243,9 +285,6 @@ class ScheduleHost(
         }
     }
 
-    companion object {
-        internal const val GRACE_MS = 90 * 60 * 1000L
-    }
 }
 
 fun newScheduleId(): String = "s" + UUID.randomUUID().toString().replace("-", "").take(8)

@@ -68,6 +68,10 @@ data class ScheduleEntity(
     @ColumnInfo(defaultValue = "0") val waitingForUnlock: Boolean = false,
     @ColumnInfo(defaultValue = "1") val notifyOnFinish: Boolean = true,
     @ColumnInfo(defaultValue = "0") val retryOnFailure: Boolean = false,
+    @ColumnInfo(defaultValue = "0") val wakeScreen: Boolean = false,
+    @ColumnInfo(defaultValue = "1") val keepScreenOn: Boolean = true,
+    @ColumnInfo(defaultValue = "1") val restoreScreen: Boolean = true,
+    @ColumnInfo(defaultValue = "90") val waitMinutes: Int = 90,
 )
 
 @Dao
@@ -144,7 +148,7 @@ interface ScheduleDao {
 
 @Database(
     entities = [SessionEntity::class, MessageEntity::class, NoteEntity::class, ScheduleEntity::class],
-    version = 5,
+    version = 6,
     exportSchema = false,
 )
 abstract class MuseDatabase : RoomDatabase() {
@@ -200,9 +204,18 @@ abstract class MuseDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE schedules ADD COLUMN wakeScreen INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE schedules ADD COLUMN keepScreenOn INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE schedules ADD COLUMN restoreScreen INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE schedules ADD COLUMN waitMinutes INTEGER NOT NULL DEFAULT 90")
+            }
+        }
+
         fun create(context: Context): MuseDatabase =
             Room.databaseBuilder(context, MuseDatabase::class.java, "muse.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                 .build()
     }
 }

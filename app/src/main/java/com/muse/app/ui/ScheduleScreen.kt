@@ -45,6 +45,9 @@ import com.muse.memory.ScheduleEntity
 import com.muse.memory.ScheduleStrategy
 import com.muse.app.ScheduleOptions
 import com.muse.app.defaultStrategy
+import com.muse.app.executionLabel
+import com.muse.app.displayState
+import com.muse.app.MuseAccessibilityService
 import com.muse.app.label
 import java.time.Instant
 import java.time.LocalDate
@@ -185,7 +188,7 @@ private fun ScheduleCard(
                 Text(job.prompt, color = palette.subtext0, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
             if (job.strategy != ScheduleStrategy.REMIND && !job.waitingForUnlock) {
-                Text(job.strategy.label, color = palette.subtext0, fontSize = 13.sp)
+                Text(job.executionLabel, color = palette.subtext0, fontSize = 13.sp)
             }
             if (job.lastStatus.isNotBlank()) {
                 val canOpen = job.lastSessionId.isNotEmpty()
@@ -226,7 +229,12 @@ private fun ScheduleEditor(
     var strategy by rememberSaveable { mutableStateOf(job?.strategy ?: defaultStrategy(mode)) }
     var notify by rememberSaveable { mutableStateOf(job?.notifyOnFinish ?: true) }
     var retry by rememberSaveable { mutableStateOf(job?.retryOnFailure ?: false) }
+    var wakeScreen by rememberSaveable { mutableStateOf(job?.wakeScreen ?: true) }
+    var keepScreenOn by rememberSaveable { mutableStateOf(job?.keepScreenOn ?: true) }
+    var restoreScreen by rememberSaveable { mutableStateOf(job?.restoreScreen ?: true) }
+    var waitMinutes by rememberSaveable { mutableIntStateOf(job?.waitMinutes ?: 90) }
     val reminder = strategy == ScheduleStrategy.REMIND
+    val canWake = mode == "task" && strategy == ScheduleStrategy.NOW
     var title by rememberSaveable { mutableStateOf(job?.title.orEmpty()) }
     var prompt by rememberSaveable { mutableStateOf(job?.prompt.orEmpty()) }
     var hint by remember { mutableStateOf("") }
@@ -245,7 +253,11 @@ private fun ScheduleEditor(
                         try {
                             val at = if (repeat == "once") "$date $time" else time
                             val result = onSave(id.ifEmpty { null }, title, prompt, mode, at, repeat,
-                                ScheduleOptions(strategy, reminder || notify, !reminder && retry))
+                                ScheduleOptions(
+                                    strategy, reminder || notify, !reminder && retry,
+                                    wakeScreen = canWake && wakeScreen, keepScreenOn = keepScreenOn,
+                                    restoreScreen = restoreScreen, waitMinutes = waitMinutes,
+                                ))
                             if (result.startsWith("错误")) hint = result.removePrefix("错误：") else close()
                         } catch (e: CancellationException) {
                             throw e
@@ -319,8 +331,33 @@ private fun ScheduleEditor(
         if (reminder) {
             NotificationPermission(showLabel = true)
         } else {
-            if (mode == "task" && strategy == ScheduleStrategy.NOW) {
-                Text("到点时若已锁屏，本次将跳过。", color = palette.subtext0, fontSize = 13.sp)
+            if (mode == "task") {
+                HorizontalDivider(color = palette.surface1)
+                Column {
+                    SectionLabel("屏幕管理")
+                    if (canWake) OptionSwitch("到点自动亮屏", wakeScreen) { wakeScreen = it }
+                    OptionSwitch("执行时保持亮屏", keepScreenOn) { keepScreenOn = it }
+                    if (canWake && wakeScreen) {
+                        OptionSwitch("完成后恢复原屏幕状态", restoreScreen) { restoreScreen = it }
+                    }
+                    val notice = when {
+                        !canWake -> null
+                        context.displayState().secure -> "已设置安全锁，熄屏时会等你解锁。"
+                        !wakeScreen -> "自动亮屏已关，熄屏时跳过本次。"
+                        restoreScreen && Build.VERSION.SDK_INT < 28 -> "当前系统将按原有超时设置熄屏。"
+                        restoreScreen && MuseAccessibilityService.instance == null ->
+                            "开启 Muse 无障碍服务后，才能在完成时主动熄屏。"
+                        else -> null
+                    }
+                    if (notice != null) Text(notice, color = palette.subtext0, fontSize = 13.sp)
+                }
+            }
+            if (mode == "task" || strategy == ScheduleStrategy.UNLOCK) {
+                Column {
+                    SectionLabel("最长等待解锁")
+                    Choices(listOf("15" to "15 分钟", "30" to "30 分钟", "90" to "90 分钟"),
+                        waitMinutes.toString()) { waitMinutes = it.toInt() }
+                }
             }
             HorizontalDivider(color = palette.surface1)
             Column {

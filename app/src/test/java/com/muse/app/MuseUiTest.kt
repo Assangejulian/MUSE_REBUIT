@@ -79,12 +79,43 @@ class MuseUiTest {
         compose.onAllNodes(hasSetTextAction())[1].performTextInput("打开相机")
         capture("schedule-unlock")
         compose.onNodeWithText("到点立即执行").performScrollTo().performClick()
-        compose.onNodeWithText("到点时若已锁屏，本次将跳过。").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("完成后恢复原屏幕状态").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("最长等待解锁").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("30 分钟").performScrollTo().performClick()
+        capture("schedule-wake")
+        compose.onNodeWithText("到点自动亮屏").performScrollTo().performClick()
+        compose.onNodeWithText("完成后恢复原屏幕状态").assertDoesNotExist()
         compose.onNodeWithText("仅提醒").performScrollTo().performClick()
         compose.onNodeWithText("操作手机").assertDoesNotExist()
         compose.onNodeWithText("保存").performClick()
         compose.waitForIdle()
         assertEquals(com.muse.memory.ScheduleStrategy.REMIND, saved?.strategy)
+    }
+
+    @Test fun editingWakeOptionsPersistsChoices() {
+        val sample = ScheduleEntity("wake", "检查", "打开计算器", "task", "daily",
+            12, 0, 1800000000000, true, 0, "", "", 1797553800000,
+            strategy = com.muse.memory.ScheduleStrategy.NOW, wakeScreen = true)
+        var saved: ScheduleOptions? = null
+        compose.setContent {
+            MuseTheme(mode = MuseThemeMode.ClaudeDark) {
+                ScheduleScreen(listOf(sample), true, {}, {}, onSave = { _, _, _, _, _, _, options ->
+                    saved = options
+                    "OK"
+                }, onOpenResult = {}, onToggle = { _, _ -> }, onDelete = {})
+            }
+        }
+        compose.onNodeWithText("检查").performClick()
+        compose.onNodeWithText("执行时保持亮屏").performScrollTo().performClick()
+        compose.onNodeWithText("完成后恢复原屏幕状态").performScrollTo().performClick()
+        compose.onNodeWithText("15 分钟").performScrollTo().performClick()
+        capture("schedule-wake-dark")
+        compose.onNodeWithText("保存").performClick()
+        compose.waitForIdle()
+        val result = checkNotNull(saved)
+        assertTrue(result.wakeScreen)
+        assertFalse(result.restoreScreen || result.keepScreenOn)
+        assertEquals(15, result.waitMinutes)
     }
 
     @Test fun scheduledTasksCanBeEditedAndResultsOpened() {

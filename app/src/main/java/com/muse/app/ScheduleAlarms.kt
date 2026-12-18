@@ -26,9 +26,9 @@ class ScheduleAlarms(context: Context) {
         }
         val pi = pending(job.id)
         val now = System.currentTimeMillis()
-        if (job.waitingForUnlock && !app.screenReady() && now - job.nextAt <= ScheduleHost.GRACE_MS) {
+        if (job.waitingForUnlock && !app.screenReady() && now - job.nextAt <= job.graceMs) {
             // Non-waking fallback if the process is gone when the user returns.
-            am.set(AlarmManager.RTC, minOf(now + 5 * 60_000, job.nextAt + ScheduleHost.GRACE_MS + 1), pi)
+            am.set(AlarmManager.RTC, minOf(now + 5 * 60_000, job.nextAt + job.graceMs + 1), pi)
             return
         }
         val at = (retryAt ?: job.nextAt).coerceAtLeast(now + 3_000)
