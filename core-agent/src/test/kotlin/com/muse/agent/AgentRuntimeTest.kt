@@ -175,7 +175,7 @@ class AgentRuntimeTest {
 
     @Test fun scheduleDefinitionsExposeEverySettingForCreationAndEditing() {
         val fields = setOf("title", "prompt", "when", "repeat", "mode", "strategy", "notify_on_finish",
-            "retry_on_failure", "wake_screen", "keep_screen_on", "restore_screen", "wait_minutes", "enabled")
+            "retry_on_failure", "wake_screen", "keep_screen_on", "restore_screen", "wait_minutes", "enabled", "catch_up_minutes")
         val schemas = museToolDefinitions().associate { it.function.name to it.function.parameters }
         val create = schemas.getValue("schedule_task")
         val update = schemas.getValue("schedule_update")
@@ -191,7 +191,7 @@ class AgentRuntimeTest {
             toolCalls = listOf(ToolCall(id = "call", function = ToolFunctionCall(name, json))))
         val llm = ScriptedLlm(mutableListOf(
             { call("schedule_task", """{"title":"a","prompt":"b","when":"12:00","mode":"task","repeat":"daily","strategy":"now","wake_screen":true,"restore_screen":false,"keep_screen_on":false,"notify_on_finish":false,"retry_on_failure":true,"wait_minutes":30,"enabled":false}""") },
-            { call("schedule_update", """{"id":"s12345678","enabled":true}""") },
+            { call("schedule_update", """{"id":"s12345678","enabled":true,"catch_up_minutes":0}""") },
             { call("schedule_update", """{"enabled":false}""") },
             { call("schedule_update", """{"id":"s12345678","wait_minutes":60}""") },
             { call("schedule_update", """{"id":"s12345678","wake_screen":"maybe"}""") },
@@ -204,7 +204,7 @@ class AgentRuntimeTest {
         assertEquals(null to ScheduleChange("a", "b", "task", "12:00", "daily", "now",
             wakeScreen = true, keepScreenOn = false, restoreScreen = false, waitMinutes = 30,
             notifyOnFinish = false, retryOnFailure = true, enabled = false), ports.writes.first())
-        assertEquals("s12345678" to ScheduleChange(enabled = true), ports.writes.last())
+        assertEquals("s12345678" to ScheduleChange(enabled = true, catchUpMinutes = 0), ports.writes.last())
         assertTrue(llm.seen.first().first().content.orEmpty().contains("wake_screen=true"))
     }
 

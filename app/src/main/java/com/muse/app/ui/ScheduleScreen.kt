@@ -25,6 +25,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.HealthAndSafety
 import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.ui.draw.rotate
 import androidx.compose.material3.*
@@ -75,6 +76,7 @@ fun ScheduleScreen(
     onOpenResult: (String) -> Unit,
     onToggle: (String, Boolean) -> Unit,
     onDelete: (String) -> Unit,
+    onOpenAutomation: () -> Unit = {},
 ) {
     val palette = LocalPalette.current
     var editing by rememberSaveable { mutableStateOf<String?>(null) }
@@ -90,6 +92,9 @@ fun ScheduleScreen(
             title = { Text("定时任务", fontFamily = LocalMuseStyle.current.brandSerif, color = palette.text) },
             navigationIcon = { BackButton(onBack) },
             actions = {
+                IconButton(onClick = onOpenAutomation) {
+                    Icon(Icons.Outlined.HealthAndSafety, "自动化运行保障", tint = palette.lavender)
+                }
                 NotificationPermission()
                 TextButton(onClick = { editing = "" }) { Text("新建", color = palette.lavender) }
             },
@@ -148,7 +153,7 @@ private fun NotificationPermission(showLabel: Boolean = false) {
 }
 
 @Composable
-private fun BackButton(onBack: () -> Unit) {
+internal fun BackButton(onBack: () -> Unit) {
     IconButton(onClick = onBack) {
         Icon(Icons.AutoMirrored.Outlined.ArrowBack, "返回", tint = LocalPalette.current.text)
     }
@@ -216,6 +221,9 @@ internal fun ScheduleConfirmationCard(
                         }
                         Text(details.joinToString(" · "), color = palette.subtext0, fontSize = 13.sp)
                     }
+                }
+                if (expanded && job.catchUpMinutes >= 0) {
+                    Text("错过任务时 · " + catchUpLabel(job.catchUpMinutes), color = palette.subtext0, fontSize = 13.sp)
                 }
                 if (job.enabled && !exactAlarm) {
                     Text("未授权精确闹钟，可能延迟", color = palette.peach, fontSize = 13.sp)
@@ -325,6 +333,7 @@ internal fun ScheduleEditor(
     var wakeScreen by rememberSaveable { mutableStateOf(job?.wakeScreen ?: true) }
     var keepScreenOn by rememberSaveable { mutableStateOf(job?.keepScreenOn ?: true) }
     var restoreScreen by rememberSaveable { mutableStateOf(job?.restoreScreen ?: true) }
+    var catchUp by rememberSaveable { mutableIntStateOf(job?.catchUpMinutes ?: -1) }
     var waitMinutes by rememberSaveable { mutableIntStateOf(job?.waitMinutes ?: 90) }
     val rearm = job != null && !job.enabled && job.repeat == "once" && job.nextAt <= System.currentTimeMillis()
     val reminder = strategy == ScheduleStrategy.REMIND
@@ -351,7 +360,7 @@ internal fun ScheduleEditor(
                                     strategy, reminder || notify, !reminder && retry,
                                     wakeScreen = canWake && wakeScreen, keepScreenOn = keepScreenOn,
                                     restoreScreen = restoreScreen, waitMinutes = waitMinutes,
-                                    enabled = if (rearm) true else null,
+                                    enabled = if (rearm) true else null, catchUpMinutes = catchUp,
                                 ))
                             if (result.startsWith("错误")) hint = result.removePrefix("错误：") else close()
                         } catch (e: CancellationException) {
@@ -460,6 +469,7 @@ internal fun ScheduleEditor(
                 OptionSwitch("执行完成后通知", notify) { notify = it }
             }
         }
+        CatchUpPicker(catchUp, individual = true) { catchUp = it }
         if (id.isNotEmpty()) {
             TextButton(onClick = { confirmDelete = true }, enabled = !saving) {
                 Text("删除任务", color = palette.red)
@@ -487,7 +497,7 @@ private fun ConfirmScheduleDelete(title: String, dismiss: () -> Unit, delete: ()
 }
 
 @Composable
-private fun OptionSwitch(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+internal fun OptionSwitch(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
     val palette = LocalPalette.current
     Row(
         Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(checked, role = Role.Switch, onValueChange = onChange),

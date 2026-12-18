@@ -354,7 +354,7 @@ class AndroidActions(
         wakeScreen = options.wakeScreen && mode == "task" && options.strategy == ScheduleStrategy.NOW,
         keepScreenOn = options.keepScreenOn, restoreScreen = options.restoreScreen,
         notifyOnFinish = options.notifyOnFinish, retryOnFailure = options.retryOnFailure,
-        waitMinutes = options.waitMinutes, enabled = options.enabled,
+        waitMinutes = options.waitMinutes, enabled = options.enabled, catchUpMinutes = options.catchUpMinutes,
     ))
 
     override suspend fun scheduleWrite(id: String?, change: ScheduleChange): String {
@@ -383,6 +383,8 @@ class AndroidActions(
         val wake = canWake && (change.wakeScreen ?: previous?.wakeScreen ?: false)
         val wait = change.waitMinutes ?: previous?.waitMinutes ?: 90
         if (wait !in listOf(15, 30, 90)) return "错误：等待时长仅支持 15、30 或 90 分钟。"
+        val catchUp = change.catchUpMinutes ?: previous?.catchUpMinutes ?: -1
+        if (catchUp !in listOf(-1, 0, 15, 30, 90)) return "错误：补跑设置无效。"
         val enabled = change.enabled ?: previous?.enabled ?: true
         val repeat = change.repeat ?: previous?.repeat ?: "once"
         val resuming = enabled && previous?.enabled == false
@@ -419,6 +421,7 @@ class AndroidActions(
             keepScreenOn = change.keepScreenOn ?: previous?.keepScreenOn ?: true,
             restoreScreen = change.restoreScreen ?: previous?.restoreScreen ?: true,
             waitMinutes = wait,
+            catchUpMinutes = catchUp,
             repeat = spec.repeat,
             hour = spec.hour,
             minute = spec.minute,
@@ -449,6 +452,7 @@ class AndroidActions(
         put("keep_screen_on", keepScreenOn)
         put("restore_screen", restoreScreen)
         put("wait_minutes", waitMinutes)
+        put("catch_up_minutes", catchUpMinutes)
         put("notify_on_finish", notifyOnFinish)
         put("retry_on_failure", retryOnFailure)
         put("waiting_for_unlock", waitingForUnlock)

@@ -20,6 +20,7 @@ data class ScheduleChange(
     val notifyOnFinish: Boolean? = null,
     val retryOnFailure: Boolean? = null,
     val enabled: Boolean? = null,
+    val catchUpMinutes: Int? = null,
 )
 
 interface ActionPort {

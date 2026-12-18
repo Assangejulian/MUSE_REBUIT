@@ -13,6 +13,9 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -21,6 +24,7 @@ import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import com.muse.agent.ChatMode
+import com.muse.app.ui.AutomationScreen
 import com.muse.app.ui.ChatScreen
 import com.muse.app.ui.ScheduleScreen
 import com.muse.memory.ScheduleEntity
@@ -111,6 +115,8 @@ class MuseUiTest {
         compose.onNodeWithText("执行时保持亮屏").performScrollTo().performClick()
         compose.onNodeWithText("完成后恢复原屏幕状态").performScrollTo().performClick()
         compose.onNodeWithText("15 分钟").performScrollTo().performClick()
+        compose.onNodeWithText("错过任务时").performScrollTo().performClick()
+        compose.onNodeWithText("不补跑").performClick()
         capture("schedule-wake-dark")
         compose.onNodeWithText("保存").performClick()
         compose.waitForIdle()
@@ -118,6 +124,42 @@ class MuseUiTest {
         assertTrue(result.wakeScreen)
         assertFalse(result.restoreScreen || result.keepScreenOn)
         assertEquals(15, result.waitMinutes)
+        assertEquals(0, result.catchUpMinutes)
+    }
+
+    @Test fun automationPageRunsAndCancelsProbeAndManagesLocalHistory() {
+        val app = compose.activity.application
+        val guard = AutomationGuard(app, ScheduleAlarms(app))
+        val theme = mutableStateOf(MuseThemeMode.ClaudeLight)
+        compose.setContent {
+            MuseTheme(mode = theme.value) { AutomationScreen(guard, emptyList()) {} }
+        }
+        compose.onNodeWithText("自动化运行保障").assertIsDisplayed()
+        compose.onNodeWithText("开始 1 分钟自检").assertIsDisplayed()
+        capture("automation-light")
+        compose.onNodeWithText("开始 1 分钟自检").performClick()
+        compose.onNodeWithText("取消自检").assertIsDisplayed()
+        assertTrue(guard.state.value.probe.pending)
+        compose.runOnIdle { theme.value = MuseThemeMode.ClaudeDark }
+        capture("automation-dark")
+        compose.onNodeWithText("取消自检").performClick()
+        compose.onNodeWithText("再测一次").assertIsDisplayed()
+        assertFalse(guard.state.value.probe.pending)
+        compose.onNodeWithText("错过任务时").performClick()
+        compose.onNodeWithText("15 分钟内补跑").performClick()
+        assertEquals(15, guard.state.value.catchUpMinutes)
+        compose.onNodeWithText("常驻模式").performClick()
+        assertTrue(guard.state.value.residentEnabled)
+        compose.onNodeWithText("常驻模式").performClick()
+        assertFalse(guard.state.value.residentEnabled)
+        compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("全部记录", substring = true))
+        compose.onNodeWithText("全部记录", substring = true).performClick()
+        compose.onNodeWithText("自检已取消").assertIsDisplayed()
+        capture("automation-log")
+        compose.onNodeWithText("清空").performClick()
+        assertTrue(guard.state.value.events.isNotEmpty())
+        compose.onNodeWithText("清空记录").performClick()
+        compose.onNodeWithText("暂无记录").assertIsDisplayed()
     }
 
     @Test fun scheduledTasksCanBeEditedAndResultsOpened() {

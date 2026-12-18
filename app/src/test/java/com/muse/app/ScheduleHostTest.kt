@@ -77,6 +77,7 @@ class ScheduleHostTest {
                 assertFalse(it.wakeScreen)
                 assertTrue(it.keepScreenOn && it.restoreScreen)
                 assertEquals(90, it.waitMinutes)
+                assertEquals(-1, it.catchUpMinutes)
             }
         } finally {
             upgraded.close()
@@ -436,6 +437,121 @@ class ScheduleHostTest {
         assertTrue(next.enabled && next.nextAt > now)
         graph.scheduleHost.fire(job.id).join()
         assertEquals(next, store.get(job.id))
+    }
+
+    @Test fun monitorDispatchesLateJobsThroughExistingServiceAndHonorsDeletion() = runBlocking {
+        val overdue = job.copy(nextAt = now - 10 * 60_000)
+        graph.schedules.upsert(overdue)
+        graph.scheduleHost.recoverOverdue(resident = true)
+        val intent = shadowOf(app).nextStartedService
+        assertEquals(AgentService::class.java.name, intent.component!!.className)
+        assertEquals(job.id, intent.getStringExtra(ScheduleAlarms.EXTRA_ID))
+        graph.actions.scheduleCancel(job.id)
+        graph.scheduleHost.fire(job.id).join()
+        assertTrue(graph.schedules.list().isEmpty())
+        val log = graph.automation.state.value.events
+        assertTrue(log.any { it.text.contains("常驻监测") })
+        assertFalse(log.any { it.text == "开始补跑" || it.text == "已收到系统闹钟" })
+    }
+
+    @Test fun versionSixUpgradeRetainsPausedAndWaitingSchedules() = runBlocking {
+        val saved = job.copy(mode = "task", repeat = "daily", strategy = ScheduleStrategy.NOW,
+            wakeScreen = true, waitMinutes = 30, notifyOnFinish = false, keepScreenOn = false,
+            retryOnFailure = true, restoreScreen = false, waitingForUnlock = true, lastStatus = "等待解锁")
+        val paused = saved.copy(id = "paused", waitingForUnlock = false, enabled = false)
+        graph.schedules.upsert(saved)
+        graph.schedules.upsert(paused)
+        graph.db.close()
+        app.openOrCreateDatabase("muse.db", Context.MODE_PRIVATE, null).use { db ->
+            db.execSQL("ALTER TABLE schedules RENAME TO newer")
+            db.execSQL("""CREATE TABLE schedules (
+                id TEXT PRIMARY KEY NOT NULL, title TEXT NOT NULL, prompt TEXT NOT NULL,
+                mode TEXT NOT NULL, `repeat` TEXT NOT NULL, hour INTEGER NOT NULL, minute INTEGER NOT NULL,
+                nextAt INTEGER NOT NULL, enabled INTEGER NOT NULL, lastRunAt INTEGER NOT NULL,
+                lastStatus TEXT NOT NULL, lastSessionId TEXT NOT NULL, createdAt INTEGER NOT NULL,
+                strategy TEXT NOT NULL DEFAULT 'NOW', waitingForUnlock INTEGER NOT NULL DEFAULT 0,
+                notifyOnFinish INTEGER NOT NULL DEFAULT 1, retryOnFailure INTEGER NOT NULL DEFAULT 0,
+                wakeScreen INTEGER NOT NULL DEFAULT 0, keepScreenOn INTEGER NOT NULL DEFAULT 1,
+                restoreScreen INTEGER NOT NULL DEFAULT 1, waitMinutes INTEGER NOT NULL DEFAULT 90
+            )""")
+            db.execSQL("""INSERT INTO schedules SELECT id,title,prompt,mode,`repeat`,hour,minute,nextAt,enabled,
+                lastRunAt,lastStatus,lastSessionId,createdAt,strategy,waitingForUnlock,notifyOnFinish,
+                retryOnFailure,wakeScreen,keepScreenOn,restoreScreen,waitMinutes FROM newer""")
+            db.execSQL("DROP TABLE newer")
+            db.version = 6
+        }
+        val upgraded = MuseDatabase.create(app)
+        try {
+            assertEquals(setOf(saved, paused), upgraded.schedules().list().toSet())
+        } finally {
+            upgraded.close()
+        }
+    }
+
+    @Test fun globalAndIndividualMissedRunPoliciesOnlyCatchUpOnce() = runBlocking {
+        val guard = graph.automation
+        val host = graph.scheduleHost
+        guard.setCatchUp(0)
+        val late = job.copy(nextAt = now - 10 * 60_000)
+        graph.schedules.upsert(late)
+        host.resync()
+        assertTrue(graph.schedules.get(job.id)!!.lastStatus.contains("关闭补跑"))
+        assertTrue(alarms.scheduledAlarms.isEmpty())
+        graph.schedules.upsert(late.copy(catchUpMinutes = 15))
+        host.fire(job.id).join()
+        val first = graph.schedules.get(job.id)!!
+        assertFalse(first.enabled)
+        assertEquals("没有 API Key", first.lastStatus)
+        host.fire(job.id).join()
+        host.resync()
+        assertEquals(first, graph.schedules.get(job.id))
+        assertEquals(1, guard.state.value.events.count { it.text == "开始补跑" })
+        guard.setCatchUp(90)
+        graph.schedules.upsert(late.copy(catchUpMinutes = 0))
+        host.fire(job.id).join()
+        assertTrue(graph.schedules.get(job.id)!!.lastStatus.contains("关闭补跑"))
+        assertEquals(15 * 60_000L, late.copy(mode = "task", waitMinutes = 15).deliveryWindow(90))
+        assertEquals(30 * 60_000L, late.copy(mode = "task", waitMinutes = 30, waitingForUnlock = true).deliveryWindow(0))
+    }
+
+    @Test fun recoveryPicksOnlyTheLatestOccurrenceAndLeavesPausedJobsAlone() = runBlocking {
+        val clock = java.time.ZonedDateTime.now().minusMinutes(8).withSecond(0).withNano(0)
+        val stale = job.copy(repeat = "daily", hour = clock.hour, minute = clock.minute,
+            nextAt = clock.minusDays(4).toInstant().toEpochMilli(), lastRunAt = 0)
+        graph.schedules.upsert(stale)
+        val paused = stale.copy(id = "disabled", enabled = false)
+        graph.schedules.upsert(paused)
+        graph.scheduleHost.resync()
+        val latest = graph.schedules.get(job.id)!!
+        assertEquals(clock.toInstant().toEpochMilli(), latest.nextAt)
+        graph.scheduleHost.fire(job.id).join()
+        graph.scheduleHost.fire(job.id).join()
+        assertTrue(graph.schedules.get(job.id)!!.nextAt > System.currentTimeMillis())
+        assertEquals(paused, graph.schedules.get("disabled"))
+        assertEquals(1, graph.automation.state.value.events.count { it.text == "开始补跑" })
+    }
+
+    @Test fun returningToAppRepairsOverdueAlarmsWithoutLoggingTaskContents() = runBlocking {
+        val late = job.copy(nextAt = now - 5 * 60_000, prompt = "private body", title = "private title")
+        graph.schedules.upsert(late)
+        graph.scheduleHost.recoverOverdue(resident = false)
+        assertEquals(1, alarms.scheduledAlarms.size)
+        graph.scheduleHost.fire(late.id).join()
+        val log = graph.automation.state.value.events
+        assertTrue(log.any { it.id == job.id && it.due == late.nextAt })
+        assertFalse(log.toString().contains("private"))
+        assertTrue(log.any { it.text == "没有 API Key" })
+    }
+
+    @Test fun agentCanOverrideAndResetCatchUpWithoutChangingOtherSettings() = runBlocking {
+        graph.actions.scheduleWrite(null, ScheduleChange("午间", "打开相机", "task", "12:00", "daily",
+            catchUpMinutes = 30))
+        val original = graph.schedules.list().single()
+        assertEquals(30, original.catchUpMinutes)
+        assertTrue(graph.actions.scheduleList().contains("\"catch_up_minutes\":30"))
+        graph.actions.scheduleWrite(original.id, ScheduleChange(catchUpMinutes = -1))
+        assertEquals(original.copy(catchUpMinutes = -1), graph.schedules.list().single())
+        assertTrue(graph.actions.scheduleWrite(original.id, ScheduleChange(catchUpMinutes = 600)).startsWith("错误："))
     }
 
     @Test fun rebootSkipsStaleJobsAndDefersWhileBusy() = runBlocking {

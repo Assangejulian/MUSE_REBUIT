@@ -55,6 +55,7 @@ class AgentService : Service() {
             startForeground(NOTIFY_ID, notification)
         } catch (e: RuntimeException) {
             if (e !is IllegalStateException && e !is SecurityException) throw e
+            (application as MuseApplication).graph.automation.record("前台服务受限，交由系统调度", id)
             enqueue(this, id)
             if (runs.isEmpty()) stopSelf(startId)
             return START_NOT_STICKY
@@ -97,8 +98,8 @@ class AgentService : Service() {
         const val OPEN_SCHEDULES = "com.muse.app.OPEN_SCHEDULES"
         private const val STOP = "com.muse.app.STOP_SCHEDULE"
 
-        private fun openMuse(context: Context) = PendingIntent.getActivity(
-            context, 0, Intent(context, MainActivity::class.java).setAction(OPEN_SCHEDULES).addFlags(
+        private fun openMuse(context: Context, action: String = OPEN_SCHEDULES) = PendingIntent.getActivity(
+            context, 0, Intent(context, MainActivity::class.java).setAction(action).addFlags(
                 Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP,
             ), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
@@ -120,7 +121,7 @@ class AgentService : Service() {
                 .setContentText(if (status.startsWith("失败")) "任务失败，点按查看" else status)
                 .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
                 .setCategory(NotificationCompat.CATEGORY_REMINDER)
-                .setContentIntent(openMuse(context))
+                .setContentIntent(openMuse(context, if (id.startsWith(PROBE_PREFIX)) AutomationService.OPEN else OPEN_SCHEDULES))
                 .setAutoCancel(true)
                 .build()
             return try {
@@ -138,6 +139,8 @@ class AgentService : Service() {
                 )
             } catch (e: RuntimeException) {
                 if (e !is IllegalStateException && e !is SecurityException) throw e
+                (context.applicationContext as? MuseApplication)?.graph?.automation
+                    ?.record("后台启动受限，交由系统调度", id)
                 enqueue(context, id)
             }
         }
@@ -148,7 +151,11 @@ class AgentService : Service() {
                 .setExtras(PersistableBundle().apply { putString(ScheduleAlarms.EXTRA_ID, id) })
                 .setOverrideDeadline(0)
                 .build()
-            context.getSystemService(JobScheduler::class.java).schedule(job)
+            val accepted = runCatching {
+                context.getSystemService(JobScheduler::class.java).schedule(job) == JobScheduler.RESULT_SUCCESS
+            }.getOrDefault(false)
+            if (!accepted) (context.applicationContext as? MuseApplication)?.graph?.automation
+                ?.record("系统未接受后台调度", id)
         }
     }
 }

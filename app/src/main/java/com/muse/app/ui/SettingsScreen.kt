@@ -82,6 +82,7 @@ fun SettingsScreen(
     onRequestOverlay: () -> Unit = {},
     onRequestA11y: () -> Unit = {},
     onOpenSchedules: () -> Unit = {},
+    onOpenAutomation: () -> Unit = {},
 ) {
     val palette = LocalPalette.current
     val provider = settings.resolvedProvider()
@@ -273,6 +274,9 @@ fun SettingsScreen(
                             colors = ButtonDefaults.buttonColors(containerColor = palette.mauve, contentColor = MaterialTheme.colorScheme.onPrimary),
                             shape = RoundedCornerShape(14.dp),
                         ) { Text("打开定时清单") }
+                        androidx.compose.material3.TextButton(onClick = onOpenAutomation) {
+                            Text("自动化运行保障", color = palette.lavender)
+                        }
                         Spacer(Modifier.height(16.dp))
                         SectionLabel("无障碍")
                         Text(a11yLine.ifBlank { "未检测" }, color = palette.subtext0, fontSize = 13.sp)

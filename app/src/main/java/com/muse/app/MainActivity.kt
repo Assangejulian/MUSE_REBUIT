@@ -22,6 +22,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
+import com.muse.app.ui.AutomationScreen
 import com.muse.app.ui.ChatScreen
 import com.muse.app.ui.OnboardingScreen
 import com.muse.app.ui.ScheduleScreen
@@ -37,6 +38,7 @@ class MainActivity : ComponentActivity(), TaskHost {
     private val viewModel: ChatViewModel by viewModels()
     private var memoryReplaceOnImport = false
     private var openSchedules by mutableStateOf(false)
+    private var openAutomation by mutableStateOf(false)
 
     override fun onUserInteraction() {
         super.onUserInteraction()
@@ -46,6 +48,7 @@ class MainActivity : ComponentActivity(), TaskHost {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         if (intent.action == AgentService.OPEN_SCHEDULES) openSchedules = true
+        if (intent.action == AutomationService.OPEN) openAutomation = true
     }
 
     private val memoryImport = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -65,6 +68,7 @@ class MainActivity : ComponentActivity(), TaskHost {
         super.onCreate(savedInstanceState)
         (application as MuseApplication).taskHost = this
         if (savedInstanceState == null && intent.action == AgentService.OPEN_SCHEDULES) openSchedules = true
+        if (savedInstanceState == null && intent.action == AutomationService.OPEN) openAutomation = true
         enableEdgeToEdge()
         setContent {
             val state by viewModel.state.collectAsStateWithLifecycle()
@@ -76,6 +80,12 @@ class MainActivity : ComponentActivity(), TaskHost {
                 } else {
                     val nav = rememberNavController()
                     var showUpdates by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+                    LaunchedEffect(openAutomation) {
+                        if (openAutomation) {
+                            nav.navigate("automation") { launchSingleTop = true }
+                            openAutomation = false
+                        }
+                    }
                     LaunchedEffect(openSchedules) {
                         if (openSchedules) {
                             nav.navigate("schedules") { launchSingleTop = true }
@@ -171,7 +181,13 @@ class MainActivity : ComponentActivity(), TaskHost {
                                     startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                                 },
                                 onOpenSchedules = { nav.navigate("schedules") },
+                                onOpenAutomation = { nav.navigate("automation") },
                             )
+                        }
+                        composable("automation") {
+                            AutomationScreen((application as MuseApplication).graph.automation, state.schedules) {
+                                nav.popBackStack()
+                            }
                         }
                         composable("schedules") {
                             LaunchedEffect(Unit) { viewModel.refreshExactAlarm() }
@@ -193,6 +209,7 @@ class MainActivity : ComponentActivity(), TaskHost {
                                     viewModel.openSession(id)
                                     nav.popBackStack("chat", false)
                                 },
+                                onOpenAutomation = { nav.navigate("automation") },
                                 onToggle = viewModel::setScheduleEnabled,
                                 onDelete = viewModel::deleteSchedule,
                             )
@@ -203,9 +220,23 @@ class MainActivity : ComponentActivity(), TaskHost {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        (application as MuseApplication).graph.automation.visible = true
+    }
+
+    override fun onStop() {
+        (application as MuseApplication).graph.automation.visible = false
+        super.onStop()
+    }
+
     override fun onResume() {
         super.onResume()
-        (application as MuseApplication).graph.scheduleHost.onUnlock()
+        val graph = (application as MuseApplication).graph
+        graph.automation.restoreResident()
+        graph.automation.checkProbe()
+        graph.scheduleHost.onUnlock()
+        lifecycleScope.launch(Dispatchers.IO) { graph.scheduleHost.recoverOverdue(resident = false) }
         viewModel.refreshShizuku()
         viewModel.refreshExactAlarm()
     }

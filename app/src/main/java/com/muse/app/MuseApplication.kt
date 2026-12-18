@@ -33,6 +33,7 @@ class MuseApplication : Application() {
         kotlinx.coroutines.CoroutineScope(
             kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO,
         ).launch {
+            graph.automation.checkProbe()
             graph.scheduleHost.resync()
         }
     }

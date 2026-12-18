@@ -386,6 +386,9 @@ private fun JsonObject.scheduleChange(): ScheduleChange {
         wakeScreen = flag("wake_screen"), keepScreenOn = flag("keep_screen_on"),
         restoreScreen = flag("restore_screen"), notifyOnFinish = flag("notify_on_finish"),
         retryOnFailure = flag("retry_on_failure"), enabled = flag("enabled"),
+        catchUpMinutes = field("catch_up_minutes")?.let {
+            requireNotNull(it.toIntOrNull()?.takeIf { n -> n in listOf(-1, 0, 15, 30, 90) }) { "补跑设置无效。" }
+        },
         waitMinutes = field("wait_minutes")?.let {
             requireNotNull(it.toIntOrNull()?.takeIf { n -> n in listOf(15, 30, 90) }) { "等待时长仅支持 15、30 或 90 分钟。" }
         },

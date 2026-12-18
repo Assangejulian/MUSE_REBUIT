@@ -31,7 +31,13 @@ class ScheduleAlarms(context: Context) {
             am.set(AlarmManager.RTC, minOf(now + 5 * 60_000, job.nextAt + job.graceMs + 1), pi)
             return
         }
-        val at = (retryAt ?: job.nextAt).coerceAtLeast(now + 3_000)
+        schedule(retryAt ?: job.nextAt, pi)
+    }
+
+    internal fun setProbe(id: String, at: Long) = schedule(at, pending(id))
+
+    private fun schedule(time: Long, pi: PendingIntent) {
+        val at = time.coerceAtLeast(System.currentTimeMillis() + 3_000)
         if (Build.VERSION.SDK_INT >= 31 && !am.canScheduleExactAlarms()) {
             am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi)
         } else {
@@ -96,9 +102,16 @@ class BootReceiver : BroadcastReceiver() {
         }
         val app = context.applicationContext as? MuseApplication ?: return
         val pending = goAsync()
+        val guard = app.graph.automation
+        if (intent.action == Intent.ACTION_BOOT_COMPLETED || intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
+            guard.record(if (intent.action == Intent.ACTION_BOOT_COMPLETED) "收到开机广播" else "收到更新广播")
+            guard.interruptProbe()
+            guard.restoreResident()
+        }
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
                 app.graph.scheduleHost.resync(clockChanged)
+                guard.record("已重新检查定时任务")
             } finally {
                 pending.finish()
             }

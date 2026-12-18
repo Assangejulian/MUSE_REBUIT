@@ -97,14 +97,15 @@ internal class ScreenRestore private constructor(
         runCatching { windows.removeViewImmediate(pill) }
     }
 
-    fun finish(completed: Boolean) {
+    fun finish(completed: Boolean): Boolean {
         val monitored = indicator?.isShown == true && indicator?.isAttachedToWindow == true &&
             service.screenRestore === this && MuseAccessibilityService.instance === service
         remove()
-        if (!completed || !monitored || SystemClock.elapsedRealtime() - started > 10 * 60_000L) return
+        if (!completed || !monitored || SystemClock.elapsedRealtime() - started > 10 * 60_000L) return false
         if (Build.VERSION.SDK_INT >= 28 && ownership.mayRestore(service.displayState())) {
-            runCatching { service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN) }
+            return runCatching { service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN) }.getOrDefault(false)
         }
+        return false
     }
 
     companion object {

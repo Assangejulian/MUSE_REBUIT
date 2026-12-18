@@ -42,6 +42,7 @@ class AppGraph(context: Context) {
     val overlay = CotOverlay(app)
     val schedules = ScheduleRepository(db)
     val alarms = ScheduleAlarms(app)
+    internal val automation = AutomationGuard(app, alarms)
     val actions = AndroidActions(app, shizuku, overlay, settings, schedules, alarms)
     val scheduleHost = ScheduleHost(app as Application, this)
     val memoryPort = object : MemoryPort {
